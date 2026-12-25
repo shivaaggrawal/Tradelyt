@@ -6,6 +6,7 @@ export type ReplaySpeed = 1 | 2 | 5 | 10;
 
 interface ReplayControlsProps {
   isPlaying: boolean;
+  isPreviewing?: boolean;
   speed: ReplaySpeed;
   currentIndex: number;
   totalCandles: number;
@@ -31,6 +32,7 @@ function formatIstTime(unixSeconds?: number): string {
 
 export default function ReplayControls({
   isPlaying,
+  isPreviewing = false,
   speed,
   currentIndex,
   totalCandles,
@@ -41,9 +43,12 @@ export default function ReplayControls({
   onReset,
   onChangeSpeed,
 }: ReplayControlsProps) {
-  const isAtEnd = totalCandles > 0 && currentIndex >= totalCandles - 1;
-  const progressPct =
-    totalCandles > 1 ? Math.min(100, Math.round((currentIndex / (totalCandles - 1)) * 100)) : 0;
+  const isAtEnd = !isPreviewing && totalCandles > 0 && currentIndex >= totalCandles - 1;
+  const progressPct = isPreviewing
+    ? 0
+    : totalCandles > 1
+      ? Math.min(100, Math.round((currentIndex / (totalCandles - 1)) * 100))
+      : 0;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
@@ -73,8 +78,8 @@ export default function ReplayControls({
         <button
           type="button"
           onClick={onReset}
-          disabled={disabled || totalCandles === 0 || currentIndex === 0}
-          title="Reset replay to market open"
+          disabled={disabled || totalCandles === 0 || isPreviewing}
+          title="Reset to full-day preview"
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <RotateCcw className="h-4 w-4" />
@@ -85,7 +90,7 @@ export default function ReplayControls({
       {/* Progress & IST Clock */}
       <div className="flex min-w-[200px] flex-1 items-center gap-3 px-2">
         <span className="font-mono text-xs font-semibold text-amber-400">
-          {formatIstTime(currentTimestamp)} IST
+          {isPreviewing ? "Full Day Preview" : `${formatIstTime(currentTimestamp)} IST`}
         </span>
         <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-800">
           <div
@@ -94,7 +99,11 @@ export default function ReplayControls({
           />
         </div>
         <span className="font-mono text-xs text-slate-400">
-          {totalCandles > 0 ? `${currentIndex + 1} / ${totalCandles}` : "0 / 0"}
+          {totalCandles > 0
+            ? isPreviewing
+              ? `${totalCandles} candles`
+              : `${currentIndex + 1} / ${totalCandles}`
+            : "0 / 0"}
         </span>
       </div>
 

@@ -1,10 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Activity, AlertCircle, Calendar, CandlestickChart, TrendingUp } from "lucide-react";
+import OrderPanel from "@/components/OrderPanel";
 import ReplayControls, { type ReplaySpeed } from "@/components/ReplayControls";
-import type { Candle, Stock, Timeframe } from "@/types/market";
+import { getOrCreateGuestSessionId } from "@/lib/guestSession";
+import type {
+  Candle,
+  OrderSide,
+  PaperOrder,
+  PaperPosition,
+  PendingLimitOrder,
+  Stock,
+  Timeframe,
+  TradeMarker,
+} from "@/types/market";
 
 const ChartCanvas = dynamic(() => import("@/components/ChartCanvas"), {
   ssr: false,
@@ -29,12 +40,47 @@ export default function HomePage() {
 
   const [allCandles, setAllCandles] = useState<Candle[]>([]);
   const [replayIndex, setReplayIndex] = useState<number>(0);
+  const [isPreviewing, setIsPreviewing] = useState<boolean>(true);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
 
   const [loadingMeta, setLoadingMeta] = useState<boolean>(true);
   const [loadingCandles, setLoadingCandles] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Phase 2: Paper Trading state
+  const [sessionId, setSessionId] = useState<string>("");
+  const [cashBalance, setCashBalance] = useState<number>(100000);
+  const [realizedPnl, setRealizedPnl] = useState<number>(0);
+  const [positions, setPositions] = useState<PaperPosition[]>([]);
+  const [orders, setOrders] = useState<PaperOrder[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<PendingLimitOrder[]>([]);
+  const [orderSubmitting, setOrderSubmitting] = useState<boolean>(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+
+  // Initialize Guest Session & load portfolio
+  useEffect(() => {
+    const sid = getOrCreateGuestSessionId();
+    if (!sid) return;
+
+    let active = true;
+    fetch(`/api/paper/portfolio?sessionId=${encodeURIComponent(sid)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active) return;
+        setSessionId(sid);
+        if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
+        if (Array.isArray(data.positions)) setPositions(data.positions);
+        if (Array.isArray(data.orders)) setOrders(data.orders);
+      })
+      .catch(() => {
+        if (active) setSessionId(sid);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Load stocks & valid trading dates on mount
   useEffect(() => {
@@ -100,7 +146,8 @@ export default function HomePage() {
 
         const loaded: Candle[] = data.candles ?? [];
         setAllCandles(loaded);
-        setReplayIndex(timeframe === "1d" ? Math.max(0, loaded.length - 1) : 0);
+        setIsPreviewing(true);
+        setReplayIndex(0);
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : "Failed to load candles");
@@ -118,7 +165,7 @@ export default function HomePage() {
 
   // Replay timer loop
   useEffect(() => {
-    if (!isPlaying || timeframe === "1d" || allCandles.length === 0) return;
+    if (!isPlaying || isPreviewing || timeframe === "1d" || allCandles.length === 0) return;
 
     const intervalMs = Math.max(50, Math.round(1000 / speed));
     const timer = setInterval(() => {
@@ -132,34 +179,181 @@ export default function HomePage() {
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isPlaying, speed, timeframe, allCandles.length]);
+  }, [isPlaying, isPreviewing, speed, timeframe, allCandles.length]);
 
   const visibleCandles = useMemo(() => {
     if (allCandles.length === 0) return [];
-    if (timeframe === "1d") return allCandles;
+    if (timeframe === "1d" || isPreviewing) return allCandles;
     return allCandles.slice(0, replayIndex + 1);
-  }, [allCandles, replayIndex, timeframe]);
+  }, [allCandles, replayIndex, timeframe, isPreviewing]);
 
   const currentCandle = visibleCandles[visibleCandles.length - 1];
   const isUp = currentCandle ? currentCandle.close >= currentCandle.open : true;
+  const isReplayActive = timeframe !== "1d" && !isPreviewing && Boolean(currentCandle);
+
+  const executeOrder = useCallback(
+    async (side: OrderSide, quantity: number, price: number, candleTimestamp: number) => {
+      if (!sessionId || !selectedSymbol || !selectedDate) return;
+      setOrderSubmitting(true);
+      setOrderError(null);
+      try {
+        const res = await fetch("/api/paper/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId,
+            symbol: selectedSymbol,
+            tradingDate: selectedDate,
+            side,
+            quantity,
+            price,
+            candleTimestamp,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Order failed");
+        }
+        if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
+        if (Array.isArray(data.positions)) setPositions(data.positions);
+        if (Array.isArray(data.orders)) setOrders(data.orders);
+        if (typeof data.realizedPnl === "number" && data.realizedPnl !== 0) {
+          setRealizedPnl((prev) => Number((prev + data.realizedPnl).toFixed(2)));
+        }
+      } catch (err) {
+        setOrderError(err instanceof Error ? err.message : "Order failed");
+      } finally {
+        setOrderSubmitting(false);
+      }
+    },
+    [sessionId, selectedSymbol, selectedDate]
+  );
+
+  // Trigger pending Limit / Stop-Loss orders when low <= target <= high on a new candle
+  useEffect(() => {
+    if (!isReplayActive || !currentCandle || pendingOrders.length === 0) return;
+
+    const triggered = pendingOrders.filter(
+      (p) =>
+        p.symbol === selectedSymbol &&
+        currentCandle.low <= p.targetPrice &&
+        p.targetPrice <= currentCandle.high
+    );
+
+    if (triggered.length === 0) return;
+
+    const triggeredIds = new Set(triggered.map((t) => t.id));
+    let active = true;
+
+    async function runTriggered() {
+      if (!currentCandle) return;
+      for (const order of triggered) {
+        await executeOrder(order.side, order.quantity, order.targetPrice, currentCandle.time);
+      }
+      if (active) {
+        setPendingOrders((prev) => prev.filter((p) => !triggeredIds.has(p.id)));
+      }
+    }
+
+    void runTriggered();
+    return () => {
+      active = false;
+    };
+  }, [isReplayActive, currentCandle, pendingOrders, selectedSymbol, executeOrder]);
+
+  const chartMarkers: TradeMarker[] = useMemo(() => {
+    if (timeframe === "1d" || !selectedSymbol || !selectedDate) return [];
+    return orders
+      .filter((o) => {
+        if (o.symbol !== selectedSymbol || o.trading_date !== selectedDate) return false;
+        if (!isPreviewing && currentCandle) {
+          return o.candle_timestamp <= currentCandle.time;
+        }
+        return true;
+      })
+      .map((o) => ({
+        time: o.candle_timestamp,
+        side: o.side,
+        price: o.price,
+        quantity: o.quantity,
+      }));
+  }, [orders, selectedSymbol, selectedDate, timeframe, isPreviewing, currentCandle]);
 
   const handleTogglePlay = () => {
+    if (allCandles.length === 0) return;
+    if (isPreviewing) {
+      setIsPreviewing(false);
+      setReplayIndex(0);
+      setIsPlaying(true);
+      return;
+    }
     if (replayIndex >= allCandles.length - 1) return;
     setIsPlaying((prev) => !prev);
   };
 
   const handleStepForward = () => {
+    if (allCandles.length === 0) return;
     setIsPlaying(false);
+    if (isPreviewing) {
+      setIsPreviewing(false);
+      setReplayIndex(0);
+      return;
+    }
     setReplayIndex((prev) => Math.min(allCandles.length - 1, prev + 1));
   };
 
   const handleReset = () => {
     setIsPlaying(false);
+    setIsPreviewing(true);
     setReplayIndex(0);
   };
 
+  const handleMarketOrder = async (side: OrderSide, quantity: number) => {
+    if (!currentCandle) return;
+    await executeOrder(side, quantity, currentCandle.close, currentCandle.time);
+  };
+
+  const handlePlaceLimitOrder = (side: OrderSide, quantity: number, targetPrice: number) => {
+    if (!selectedSymbol || quantity <= 0 || targetPrice <= 0) return;
+    setOrderError(null);
+    setPendingOrders((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        symbol: selectedSymbol,
+        side,
+        quantity,
+        targetPrice,
+      },
+    ]);
+  };
+
+  const handleResetPortfolio = async () => {
+    if (!sessionId) return;
+    setOrderSubmitting(true);
+    setOrderError(null);
+    try {
+      const res = await fetch("/api/paper/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to reset wallet");
+      setCashBalance(Number(data.wallet?.cash_balance ?? 100000));
+      setPositions([]);
+      setOrders([]);
+      setPendingOrders([]);
+      setRealizedPnl(0);
+    } catch (err) {
+      setOrderError(err instanceof Error ? err.message : "Failed to reset wallet");
+    } finally {
+      setOrderSubmitting(false);
+    }
+  };
+
   return (
-    <div className="mx-auto flex min-h-screen max-w-7xl flex-col gap-4 px-4 py-5 sm:px-6">
+    <div className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 px-4 py-5 sm:px-6">
       {/* Top Navigation & Controls */}
       <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
         <div className="flex items-center gap-3">
@@ -265,74 +459,104 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Live OHLCV Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-slate-200">
-          <Activity className="h-4 w-4 text-emerald-400" />
-          <span>{selectedSymbol || "—"}</span>
-          <span className="text-slate-500">•</span>
-          <span className="text-slate-400">{timeframe === "1d" ? "Daily" : "1-Min Intraday"}</span>
+      {/* Main Content Grid: Chart + Paper Trading Overlay */}
+      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="flex flex-col gap-3 lg:col-span-8 xl:col-span-9">
+          {/* Live OHLCV Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-slate-200">
+              <Activity className="h-4 w-4 text-emerald-400" />
+              <span>{selectedSymbol || "—"}</span>
+              <span className="text-slate-500">•</span>
+              <span className="text-slate-400">
+                {timeframe === "1d" ? "Daily" : "1-Min Intraday"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 font-mono">
+              <span>
+                <span className="text-slate-500">O </span>
+                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
+                  ₹{formatPrice(currentCandle?.open)}
+                </span>
+              </span>
+              <span>
+                <span className="text-slate-500">H </span>
+                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
+                  ₹{formatPrice(currentCandle?.high)}
+                </span>
+              </span>
+              <span>
+                <span className="text-slate-500">L </span>
+                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
+                  ₹{formatPrice(currentCandle?.low)}
+                </span>
+              </span>
+              <span>
+                <span className="text-slate-500">C </span>
+                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
+                  ₹{formatPrice(currentCandle?.close)}
+                </span>
+              </span>
+              <span>
+                <span className="text-slate-500">Vol </span>
+                <span className="text-slate-300">
+                  {currentCandle ? currentCandle.volume.toLocaleString("en-IN") : "--"}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          {/* Chart */}
+          <main className="relative">
+            {loadingCandles && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-slate-950/60 text-sm text-slate-300 backdrop-blur-[1px]">
+                Loading candles...
+              </div>
+            )}
+            <ChartCanvas candles={visibleCandles} timeframe={timeframe} markers={chartMarkers} />
+          </main>
+
+          {/* Replay Controls */}
+          {timeframe !== "1d" && (
+            <ReplayControls
+              isPlaying={isPlaying}
+              isPreviewing={isPreviewing}
+              speed={speed}
+              currentIndex={replayIndex}
+              totalCandles={allCandles.length}
+              currentTimestamp={currentCandle?.time}
+              disabled={loadingCandles || allCandles.length === 0}
+              onTogglePlay={handleTogglePlay}
+              onStepForward={handleStepForward}
+              onReset={handleReset}
+              onChangeSpeed={setSpeed}
+            />
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 font-mono">
-          <span>
-            <span className="text-slate-500">O </span>
-            <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-              ₹{formatPrice(currentCandle?.open)}
-            </span>
-          </span>
-          <span>
-            <span className="text-slate-500">H </span>
-            <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-              ₹{formatPrice(currentCandle?.high)}
-            </span>
-          </span>
-          <span>
-            <span className="text-slate-500">L </span>
-            <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-              ₹{formatPrice(currentCandle?.low)}
-            </span>
-          </span>
-          <span>
-            <span className="text-slate-500">C </span>
-            <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-              ₹{formatPrice(currentCandle?.close)}
-            </span>
-          </span>
-          <span>
-            <span className="text-slate-500">Vol </span>
-            <span className="text-slate-300">
-              {currentCandle ? currentCandle.volume.toLocaleString("en-IN") : "--"}
-            </span>
-          </span>
+        {/* Phase 2: Order Panel */}
+        <div className="lg:col-span-4 xl:col-span-3">
+          <OrderPanel
+            symbol={selectedSymbol}
+            currentCandle={currentCandle}
+            isReplayActive={isReplayActive}
+            cashBalance={cashBalance}
+            realizedPnl={realizedPnl}
+            positions={positions}
+            orders={orders}
+            pendingOrders={pendingOrders}
+            submitting={orderSubmitting}
+            error={orderError}
+            onMarketOrder={handleMarketOrder}
+            onPlaceLimitOrder={handlePlaceLimitOrder}
+            onCancelPendingOrder={(id) =>
+              setPendingOrders((prev) => prev.filter((p) => p.id !== id))
+            }
+            onResetPortfolio={handleResetPortfolio}
+          />
         </div>
       </div>
-
-      {/* Main Chart */}
-      <main className="relative flex-1">
-        {loadingCandles && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-slate-950/60 text-sm text-slate-300 backdrop-blur-[1px]">
-            Loading candles...
-          </div>
-        )}
-        <ChartCanvas candles={visibleCandles} timeframe={timeframe} />
-      </main>
-
-      {/* Replay Controls */}
-      {timeframe !== "1d" && (
-        <ReplayControls
-          isPlaying={isPlaying}
-          speed={speed}
-          currentIndex={replayIndex}
-          totalCandles={allCandles.length}
-          currentTimestamp={currentCandle?.time}
-          disabled={loadingCandles || allCandles.length === 0}
-          onTogglePlay={handleTogglePlay}
-          onStepForward={handleStepForward}
-          onReset={handleReset}
-          onChangeSpeed={setSpeed}
-        />
-      )}
 
       {/* Disclaimer & Attribution Footer */}
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-500">
