@@ -1,4 +1,4 @@
-# Traydelyt
+# Tradelyt
 
 An Indian stock market (NSE) historical chart viewer and interactive **Market Replay** platform built with Next.js, TradingView Lightweight Charts, and Supabase. Designed to run 24/7 on free-tier infrastructure—even when markets are closed on weekends or holidays.
 
