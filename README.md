@@ -19,8 +19,13 @@ An Indian stock market (NSE) historical chart viewer and interactive **Market Re
 - **Free-Tier Friendly Architecture:** Historical OHLCV data is pre-seeded into Supabase PostgreSQL via a decoupled Python script, avoiding live external API rate limits during user sessions.
 
 ### Roadmap
-- **Phase 2 — Paper Trading:** Virtual cash wallet, market/limit/stop-loss orders at the active replay candle price, open positions, realized/unrealized P&L, and chart trade markers.
 - **Phase 3 — Algo Trading & Backtesting:** Pre-built strategies (e.g., EMA Crossover, RSI Mean Reversion) executed against stored historical data with trade logs and equity curves.
+
+### Implemented (Phase 2 — Paper Trading)
+- **Virtual Cash Wallet:** Guest session-backed paper trading wallet initialized with ₹100,000.00 virtual cash.
+- **Order Execution:** Place long-only `BUY` and `SELL` paper orders executed at the active replay candle's close price.
+- **Portfolio & P&L Tracking:** Track open positions, average entry price, unrealized P&L, and executed order history, with a one-click portfolio reset.
+- **Chart Trade Markers:** Executed `BUY` and `SELL` orders are plotted directly on the replay chart.
 
 ---
 
@@ -43,20 +48,28 @@ An Indian stock market (NSE) historical chart viewer and interactive **Market Re
 │   ├── requirements.txt          # Python dependencies for seeding
 │   └── seed_nse_data.py          # Fetches & upserts NSE 1d/1m candles via yfinance
 ├── supabase/
+│   ├── phase2_schema.sql         # Paper trading tables (wallets, orders, positions)
 │   └── schema.sql                # PostgreSQL tables, indexes, RLS policies, and RPC
 ├── src/
 │   ├── app/
 │   │   ├── api/
 │   │   │   ├── candles/route.ts  # GET candles by symbol, timeframe, and date
 │   │   │   ├── health/route.ts   # Keep-alive health check endpoint
+│   │   │   ├── paper/
+│   │   │   │   ├── orders/route.ts    # Execute & list paper orders
+│   │   │   │   ├── portfolio/route.ts # GET wallet, positions & orders
+│   │   │   │   └── reset/route.ts     # POST reset paper portfolio
 │   │   │   └── stocks/route.ts   # GET available stocks & valid replay dates
 │   │   ├── globals.css
 │   │   ├── layout.tsx
-│   │   └── page.tsx              # Main replay workspace
+│   │   └── page.tsx              # Main replay & paper trading workspace
 │   ├── components/
 │   │   ├── ChartCanvas.tsx       # Lightweight Charts wrapper
+│   │   ├── OrderPanel.tsx        # Paper trading order & portfolio panel
 │   │   └── ReplayControls.tsx    # Play/Pause/Step/Reset & speed controls
 │   ├── lib/
+│   │   ├── guestSession.ts       # Guest session cookie helper
+│   │   ├── paperPortfolio.ts     # Paper trading portfolio & order logic
 │   │   └── supabase.ts           # Supabase client helper
 │   └── types/
 │       └── market.ts             # Shared TypeScript types
@@ -94,10 +107,11 @@ Required variables in `.env.local`:
 
 ### 4. Set Up the Database Schema
 
-Open the **SQL Editor** in your Supabase dashboard and run the contents of [`supabase/schema.sql`](supabase/schema.sql). This creates:
+Open the **SQL Editor** in your Supabase dashboard and run [`supabase/schema.sql`](supabase/schema.sql), followed by [`supabase/phase2_schema.sql`](supabase/phase2_schema.sql). This creates:
 - `public.stocks` and `public.candles` tables with composite lookup indexes
 - Read-only Row Level Security (RLS) policies for `anon` and `authenticated` roles
 - The `get_available_trading_dates()` RPC function
+- `public.paper_wallets`, `public.paper_orders`, and `public.paper_positions` tables for Phase 2 paper trading (restricted to `service_role`)
 
 ### 5. Seed Historical NSE Data
 
@@ -135,4 +149,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 - `GET /api/stocks` — Returns the list of seeded NSE stocks and available `1m` replay dates (`YYYY-MM-DD`, descending).
 - `GET /api/candles?symbol=RELIANCE.NS&timeframe=1m&date=YYYY-MM-DD` — Returns sorted OHLCV candles. `date` is required for intraday timeframes (`1m`, `5m`) and optional for `1d`.
+- `GET /api/paper/portfolio` — Returns the current guest session's virtual cash balance, open positions, and executed orders.
+- `POST /api/paper/orders` — Executes a long-only `BUY` or `SELL` paper order at the active replay candle price.
+- `POST /api/paper/reset` — Resets the current guest session's paper trading wallet, positions, and order history.
 - `GET /api/health` — Lightweight database check (`{ ok, stocksCount, ts }`) useful as a periodic keep-alive ping for Supabase free-tier projects.
