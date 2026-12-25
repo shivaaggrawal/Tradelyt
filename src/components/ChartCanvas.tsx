@@ -1,0 +1,251 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  TickMarkType,
+  createChart,
+  createSeriesMarkers,
+  type CandlestickData,
+  type HistogramData,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
+  type Time,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import type { Candle, Timeframe, TradeMarker } from "@/types/market";
+
+interface ChartCanvasProps {
+  candles: Candle[];
+  timeframe: Timeframe;
+  markers?: TradeMarker[];
+}
+
+const IST_TZ = "Asia/Kolkata";
+
+function formatIstTick(time: Time, tickMarkType: TickMarkType, timeframe: Timeframe): string {
+  if (typeof time !== "number") return String(time);
+  const date = new Date(time * 1000);
+
+  if (timeframe === "1d" || tickMarkType === TickMarkType.Year || tickMarkType === TickMarkType.Month) {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: IST_TZ,
+      day: "2-digit",
+      month: "short",
+    }).format(date);
+  }
+
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: IST_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function formatIstCrosshair(time: Time, timeframe: Timeframe): string {
+  if (typeof time !== "number") return String(time);
+  const date = new Date(time * 1000);
+
+  if (timeframe === "1d") {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: IST_TZ,
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(date);
+  }
+
+  return (
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: IST_TZ,
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(date) + " IST"
+  );
+}
+
+export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+
+  const prevLengthRef = useRef<number>(0);
+  const prevFirstTimeRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const chart = createChart(container, {
+      layout: {
+        background: { type: ColorType.Solid, color: "#0b0f17" },
+        textColor: "#94a3b8",
+      },
+      grid: {
+        vertLines: { color: "#1e293b" },
+        horzLines: { color: "#1e293b" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+      },
+      rightPriceScale: {
+        borderColor: "#1e293b",
+      },
+      timeScale: {
+        borderColor: "#1e293b",
+        timeVisible: timeframe !== "1d",
+        secondsVisible: false,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatIstTick(time, tickMarkType, timeframe),
+      },
+      localization: {
+        timeFormatter: (time: Time) => formatIstCrosshair(time, timeframe),
+      },
+      width: container.clientWidth,
+      height: container.clientHeight || 460,
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: "#22c55e",
+      downColor: "#ef4444",
+      borderVisible: false,
+      wickUpColor: "#22c55e",
+      wickDownColor: "#ef4444",
+    });
+
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: "volume",
+    });
+
+    chart.priceScale("volume").applyOptions({
+      scaleMargins: {
+        top: 0.82,
+        bottom: 0,
+      },
+    });
+
+    const markersPlugin = createSeriesMarkers(candleSeries, []);
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+    markersPluginRef.current = markersPlugin;
+    prevLengthRef.current = 0;
+    prevFirstTimeRef.current = null;
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          chart.applyOptions({ width, height });
+        }
+      }
+    });
+    observer.observe(container);
+
+    return () => {
+      observer.disconnect();
+      markersPlugin.detach();
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      markersPluginRef.current = null;
+    };
+  }, [timeframe]);
+
+  // Sync candles (supports incremental replay updates via .update() and full resets via .setData())
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    const chart = chartRef.current;
+    if (!candleSeries || !volumeSeries || !chart) return;
+
+    if (candles.length === 0) {
+      candleSeries.setData([]);
+      volumeSeries.setData([]);
+      prevLengthRef.current = 0;
+      prevFirstTimeRef.current = null;
+      return;
+    }
+
+    const firstTime = candles[0].time;
+    const isIncrementalStep =
+      candles.length === prevLengthRef.current + 1 &&
+      prevFirstTimeRef.current === firstTime;
+
+    if (isIncrementalStep) {
+      const latest = candles[candles.length - 1];
+      const latestTime = latest.time as UTCTimestamp;
+      candleSeries.update({
+        time: latestTime,
+        open: latest.open,
+        high: latest.high,
+        low: latest.low,
+        close: latest.close,
+      });
+      volumeSeries.update({
+        time: latestTime,
+        value: latest.volume,
+        color: latest.close >= latest.open ? "rgba(34, 197, 94, 0.35)" : "rgba(239, 68, 68, 0.35)",
+      });
+    } else {
+      const cData: CandlestickData<Time>[] = candles.map((c) => ({
+        time: c.time as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }));
+      const vData: HistogramData<Time>[] = candles.map((c) => ({
+        time: c.time as UTCTimestamp,
+        value: c.volume,
+        color: c.close >= c.open ? "rgba(34, 197, 94, 0.35)" : "rgba(239, 68, 68, 0.35)",
+      }));
+
+      candleSeries.setData(cData);
+      volumeSeries.setData(vData);
+      chart.timeScale().fitContent();
+    }
+
+    prevLengthRef.current = candles.length;
+    prevFirstTimeRef.current = firstTime;
+  }, [candles]);
+
+  // Sync Buy/Sell markers (Phase 2 ready)
+  useEffect(() => {
+    const plugin = markersPluginRef.current;
+    if (!plugin) return;
+
+    const seriesMarkers: SeriesMarker<Time>[] = [...markers]
+      .sort((a, b) => a.time - b.time)
+      .map((m) => ({
+        time: m.time as UTCTimestamp,
+        position: m.side === "BUY" ? "belowBar" : "aboveBar",
+        color: m.side === "BUY" ? "#22c55e" : "#ef4444",
+        shape: m.side === "BUY" ? "arrowUp" : "arrowDown",
+        text: m.side === "BUY" ? `B ${m.quantity}` : `S ${m.quantity}`,
+      }));
+
+    plugin.setMarkers(seriesMarkers);
+  }, [markers]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="h-[460px] w-full overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17]"
+    />
+  );
+}
