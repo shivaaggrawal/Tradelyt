@@ -1,9 +1,54 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getSupabasePublic } from "@/lib/supabase";
 
-export async function GET() {
+const PAGE_SIZE = 1000;
+
+export async function GET(request: NextRequest) {
   try {
+    const { searchParams } = new URL(request.url);
+    const symbolFilter = searchParams.get("symbol")?.trim();
     const supabase = getSupabasePublic();
+
+    // If a specific symbol is requested, fetch only its distinct 1m trading dates
+    if (symbolFilter) {
+      const uniqueDates = new Set<string>();
+      let from = 0;
+
+      while (true) {
+        const { data: dateRows, error: dateError } = await supabase
+          .from("candles")
+          .select("trading_date")
+          .eq("symbol", symbolFilter)
+          .eq("timeframe", "1m")
+          .order("trading_date", { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (dateError) {
+          return NextResponse.json(
+            { error: `Failed to fetch trading dates: ${dateError.message}` },
+            { status: 500 }
+          );
+        }
+
+        const batch = dateRows ?? [];
+        for (const row of batch) {
+          if (row.trading_date) uniqueDates.add(row.trading_date);
+        }
+
+        if (batch.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+
+      const tradingDates = Array.from(uniqueDates).sort((a, b) => b.localeCompare(a));
+      return NextResponse.json(
+        { tradingDates },
+        {
+          headers: {
+            "Cache-Control": "private, max-age=120, stale-while-revalidate=300",
+          },
+        }
+      );
+    }
 
     const { data: stocks, error: stocksError } = await supabase
       .from("stocks")

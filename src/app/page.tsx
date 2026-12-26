@@ -1,20 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Activity, AlertCircle, Calendar, CandlestickChart, TrendingUp } from "lucide-react";
+import { Activity, AlertCircle, CandlestickChart, TrendingUp } from "lucide-react";
 import OrderPanel from "@/components/OrderPanel";
 import ReplayControls, { type ReplaySpeed } from "@/components/ReplayControls";
+import TimelineBar from "@/components/TimelineBar";
 import { getOrCreateGuestSessionId } from "@/lib/guestSession";
-import type {
-  Candle,
-  OrderSide,
-  PaperOrder,
-  PaperPosition,
-  PendingLimitOrder,
-  Stock,
-  Timeframe,
-  TradeMarker,
+import {
+  TIMELINE_TIMEFRAME_MAP,
+  type Candle,
+  type OrderSide,
+  type PaperOrder,
+  type PaperPosition,
+  type PendingLimitOrder,
+  type Stock,
+  type TimelineRange,
+  type TradeMarker,
 } from "@/types/market";
 
 const ChartCanvas = dynamic(() => import("@/components/ChartCanvas"), {
@@ -36,7 +38,9 @@ export default function HomePage() {
   const [tradingDates, setTradingDates] = useState<string[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("");
   const [selectedDate, setSelectedDate] = useState<string>("");
-  const [timeframe, setTimeframe] = useState<Timeframe>("1m");
+  const [timelineRange, setTimelineRange] = useState<TimelineRange>("1D");
+  const timeframe = TIMELINE_TIMEFRAME_MAP[timelineRange];
+  const is1D = timelineRange === "1D";
 
   const [allCandles, setAllCandles] = useState<Candle[]>([]);
   const [replayIndex, setReplayIndex] = useState<number>(0);
@@ -47,6 +51,12 @@ export default function HomePage() {
   const [loadingMeta, setLoadingMeta] = useState<boolean>(true);
   const [loadingCandles, setLoadingCandles] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // In-memory caches to keep switching across 1D/1W/1M/3M/6M/1Y/MAX fast
+  const candlesCacheRef = useRef<Map<string, { candles: Candle[]; resolvedDate: string | null }>>(
+    new Map()
+  );
+  const symbolDatesCacheRef = useRef<Map<string, string[]>>(new Map());
 
   // Phase 2: Paper Trading state
   const [sessionId, setSessionId] = useState<string>("");
@@ -121,12 +131,69 @@ export default function HomePage() {
     };
   }, []);
 
-  // Load candles whenever symbol, timeframe, or date changes
+  // Load valid 1m trading dates whenever the selected stock changes
   useEffect(() => {
     if (!selectedSymbol) return;
-    if (timeframe !== "1d" && !selectedDate) return;
 
+    const cached = symbolDatesCacheRef.current.get(selectedSymbol);
+    if (cached) {
+      setTradingDates(cached);
+      setSelectedDate((prev) => (cached.includes(prev) ? prev : cached[0] ?? ""));
+      return;
+    }
+
+    const controller = new AbortController();
     let active = true;
+
+    async function fetchSymbolDates() {
+      try {
+        const res = await fetch(`/api/stocks?symbol=${encodeURIComponent(selectedSymbol)}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !active) return;
+
+        const dates: string[] = Array.isArray(data.tradingDates) ? data.tradingDates : [];
+        symbolDatesCacheRef.current.set(selectedSymbol, dates);
+        setTradingDates(dates);
+        setSelectedDate((prev) => (dates.includes(prev) ? prev : dates[0] ?? ""));
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    }
+
+    fetchSymbolDates();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedSymbol]);
+
+  // Load candles whenever symbol, timeline range, or (for 1D) date changes
+  useEffect(() => {
+    if (!selectedSymbol) return;
+
+    const cacheKey = is1D
+      ? `${selectedSymbol}|1D|${selectedDate || "latest"}`
+      : `${selectedSymbol}|${timelineRange}`;
+
+    const cached = candlesCacheRef.current.get(cacheKey);
+    if (cached) {
+      setIsPlaying(false);
+      setError(null);
+      setAllCandles(cached.candles);
+      setIsPreviewing(true);
+      setReplayIndex(0);
+      if (is1D && !selectedDate && cached.resolvedDate) {
+        setSelectedDate(cached.resolvedDate);
+      }
+      setLoadingCandles(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+
     async function fetchCandles() {
       setLoadingCandles(true);
       setIsPlaying(false);
@@ -134,21 +201,37 @@ export default function HomePage() {
       try {
         const params = new URLSearchParams({
           symbol: selectedSymbol,
-          timeframe,
+          range: timelineRange,
         });
-        if (timeframe !== "1d" && selectedDate) {
+        if (is1D && selectedDate) {
           params.set("date", selectedDate);
         }
-        const res = await fetch(`/api/candles?${params.toString()}`);
+        const res = await fetch(`/api/candles?${params.toString()}`, {
+          signal: controller.signal,
+        });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to load candles");
         if (!active) return;
 
         const loaded: Candle[] = data.candles ?? [];
+        const resolvedDate: string | null = data.resolvedDate ?? null;
+
+        candlesCacheRef.current.set(cacheKey, { candles: loaded, resolvedDate });
+        if (is1D && resolvedDate) {
+          candlesCacheRef.current.set(`${selectedSymbol}|1D|${resolvedDate}`, {
+            candles: loaded,
+            resolvedDate,
+          });
+        }
+
         setAllCandles(loaded);
         setIsPreviewing(true);
         setReplayIndex(0);
+        if (is1D && !selectedDate && resolvedDate) {
+          setSelectedDate(resolvedDate);
+        }
       } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (active) {
           setError(err instanceof Error ? err.message : "Failed to load candles");
           setAllCandles([]);
@@ -157,15 +240,17 @@ export default function HomePage() {
         if (active) setLoadingCandles(false);
       }
     }
+
     fetchCandles();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [selectedSymbol, timeframe, selectedDate]);
+  }, [selectedSymbol, timelineRange, selectedDate, is1D]);
 
-  // Replay timer loop
+  // Replay timer loop (1D only)
   useEffect(() => {
-    if (!isPlaying || isPreviewing || timeframe === "1d" || allCandles.length === 0) return;
+    if (!isPlaying || isPreviewing || !is1D || allCandles.length === 0) return;
 
     const intervalMs = Math.max(50, Math.round(1000 / speed));
     const timer = setInterval(() => {
@@ -179,17 +264,17 @@ export default function HomePage() {
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isPlaying, isPreviewing, speed, timeframe, allCandles.length]);
+  }, [isPlaying, isPreviewing, speed, is1D, allCandles.length]);
 
   const visibleCandles = useMemo(() => {
     if (allCandles.length === 0) return [];
-    if (timeframe === "1d" || isPreviewing) return allCandles;
+    if (!is1D || isPreviewing) return allCandles;
     return allCandles.slice(0, replayIndex + 1);
-  }, [allCandles, replayIndex, timeframe, isPreviewing]);
+  }, [allCandles, replayIndex, is1D, isPreviewing]);
 
   const currentCandle = visibleCandles[visibleCandles.length - 1];
   const isUp = currentCandle ? currentCandle.close >= currentCandle.open : true;
-  const isReplayActive = timeframe !== "1d" && !isPreviewing && Boolean(currentCandle);
+  const isReplayActive = is1D && !isPreviewing && Boolean(currentCandle);
 
   const executeOrder = useCallback(
     async (side: OrderSide, quantity: number, price: number, candleTimestamp: number) => {
@@ -262,7 +347,7 @@ export default function HomePage() {
   }, [isReplayActive, currentCandle, pendingOrders, selectedSymbol, executeOrder]);
 
   const chartMarkers: TradeMarker[] = useMemo(() => {
-    if (timeframe === "1d" || !selectedSymbol || !selectedDate) return [];
+    if (!is1D || !selectedSymbol || !selectedDate) return [];
     return orders
       .filter((o) => {
         if (o.symbol !== selectedSymbol || o.trading_date !== selectedDate) return false;
@@ -277,7 +362,7 @@ export default function HomePage() {
         price: o.price,
         quantity: o.quantity,
       }));
-  }, [orders, selectedSymbol, selectedDate, timeframe, isPreviewing, currentCandle]);
+  }, [orders, selectedSymbol, selectedDate, is1D, isPreviewing, currentCandle]);
 
   const handleTogglePlay = () => {
     if (allCandles.length === 0) return;
@@ -396,48 +481,6 @@ export default function HomePage() {
               )}
             </select>
           </div>
-
-          {/* Timeframe Switch */}
-          <div className="flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-            {(["1m", "1d"] as Timeframe[]).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeframe(tf)}
-                className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                  timeframe === tf
-                    ? "bg-emerald-600 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {tf === "1m" ? "1m Replay" : "1d Overview"}
-              </button>
-            ))}
-          </div>
-
-          {/* Trading Date Selector */}
-          {timeframe !== "1d" && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5">
-              <Calendar className="h-4 w-4 text-slate-400" />
-              <select
-                aria-label="Select Trading Date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                disabled={loadingMeta || tradingDates.length === 0}
-                className="bg-transparent text-sm font-medium text-slate-100 outline-none"
-              >
-                {tradingDates.length === 0 ? (
-                  <option value="">No dates</option>
-                ) : (
-                  tradingDates.map((d) => (
-                    <option key={d} value={d} className="bg-slate-900">
-                      {d}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-          )}
         </div>
       </header>
 
@@ -469,7 +512,12 @@ export default function HomePage() {
               <span>{selectedSymbol || "—"}</span>
               <span className="text-slate-500">•</span>
               <span className="text-slate-400">
-                {timeframe === "1d" ? "Daily" : "1-Min Intraday"}
+                {timelineRange} •{" "}
+                {timelineRange === "1M"
+                  ? "30-Min (from 1m)"
+                  : timeframe === "1d"
+                    ? "Daily"
+                    : "1-Min Intraday"}
               </span>
             </div>
 
@@ -514,11 +562,26 @@ export default function HomePage() {
                 Loading candles...
               </div>
             )}
-            <ChartCanvas candles={visibleCandles} timeframe={timeframe} markers={chartMarkers} />
+            <ChartCanvas
+              candles={visibleCandles}
+              timeframe={timeframe}
+              range={timelineRange}
+              markers={chartMarkers}
+            />
           </main>
 
-          {/* Replay Controls */}
-          {timeframe !== "1d" && (
+          {/* Timeline Selector Pills + 1D Calendar Picker */}
+          <TimelineBar
+            selectedRange={timelineRange}
+            onSelectRange={setTimelineRange}
+            selectedDate={selectedDate}
+            availableDates={tradingDates}
+            onSelectDate={setSelectedDate}
+            disabled={loadingMeta || stocks.length === 0}
+          />
+
+          {/* Replay Controls (1D only) */}
+          {is1D && (
             <ReplayControls
               isPlaying={isPlaying}
               isPreviewing={isPreviewing}

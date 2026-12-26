@@ -1,5 +1,27 @@
 export type Timeframe = "1m" | "5m" | "1d";
 
+export type TimelineRange = "1D" | "1W" | "1M" | "3M" | "6M" | "1Y" | "MAX";
+
+export const TIMELINE_OPTIONS: TimelineRange[] = [
+  "1D",
+  "1W",
+  "1M",
+  "3M",
+  "6M",
+  "1Y",
+  "MAX",
+];
+
+export const TIMELINE_TIMEFRAME_MAP: Record<TimelineRange, "1m" | "1d"> = {
+  "1D": "1m",
+  "1W": "1m",
+  "1M": "1m",
+  "3M": "1d",
+  "6M": "1d",
+  "1Y": "1d",
+  MAX: "1d",
+};
+
 export interface Stock {
   symbol: string;
   name: string;

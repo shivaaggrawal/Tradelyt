@@ -18,34 +18,87 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { Candle, Timeframe, TradeMarker } from "@/types/market";
+import type { Candle, Timeframe, TimelineRange, TradeMarker } from "@/types/market";
 
 interface ChartCanvasProps {
   candles: Candle[];
   timeframe: Timeframe;
+  range?: TimelineRange;
   markers?: TradeMarker[];
 }
 
 const IST_TZ = "Asia/Kolkata";
 
-function formatIstTick(time: Time, tickMarkType: TickMarkType, timeframe: Timeframe): string {
+const YEAR_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  year: "numeric",
+});
+
+const MONTH_YEAR_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  month: "short",
+  year: "2-digit",
+});
+
+const DAY_MONTH_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  day: "2-digit",
+  month: "short",
+});
+
+const TIME_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const FULL_DATE_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const DATE_TIME_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: IST_TZ,
+  day: "2-digit",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatIstTick(
+  time: Time,
+  tickMarkType: TickMarkType,
+  timeframe: Timeframe,
+  range: TimelineRange
+): string {
   if (typeof time !== "number") return String(time);
   const date = new Date(time * 1000);
 
-  if (timeframe === "1d" || tickMarkType === TickMarkType.Year || tickMarkType === TickMarkType.Month) {
-    return new Intl.DateTimeFormat("en-IN", {
-      timeZone: IST_TZ,
-      day: "2-digit",
-      month: "short",
-    }).format(date);
+  if (timeframe === "1d") {
+    if (tickMarkType === TickMarkType.Year) {
+      return YEAR_FMT.format(date);
+    }
+    if (tickMarkType === TickMarkType.Month && (range === "1Y" || range === "MAX")) {
+      return MONTH_YEAR_FMT.format(date);
+    }
+    return DAY_MONTH_FMT.format(date);
   }
 
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: IST_TZ,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
+  // Multi-day 1m charts (1W, 1M): show dates on day/month/year boundaries, HH:mm intraday
+  if (
+    range !== "1D" &&
+    (tickMarkType === TickMarkType.Year ||
+      tickMarkType === TickMarkType.Month ||
+      tickMarkType === TickMarkType.DayOfMonth)
+  ) {
+    return DAY_MONTH_FMT.format(date);
+  }
+
+  return TIME_FMT.format(date);
 }
 
 function formatIstCrosshair(time: Time, timeframe: Timeframe): string {
@@ -53,27 +106,18 @@ function formatIstCrosshair(time: Time, timeframe: Timeframe): string {
   const date = new Date(time * 1000);
 
   if (timeframe === "1d") {
-    return new Intl.DateTimeFormat("en-IN", {
-      timeZone: IST_TZ,
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    }).format(date);
+    return FULL_DATE_FMT.format(date);
   }
 
-  return (
-    new Intl.DateTimeFormat("en-IN", {
-      timeZone: IST_TZ,
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(date) + " IST"
-  );
+  return `${DATE_TIME_FMT.format(date)} IST`;
 }
 
-export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartCanvasProps) {
+export default function ChartCanvas({
+  candles,
+  timeframe,
+  range = "1D",
+  markers = [],
+}: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -107,7 +151,7 @@ export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartC
         timeVisible: timeframe !== "1d",
         secondsVisible: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
-          formatIstTick(time, tickMarkType, timeframe),
+          formatIstTick(time, tickMarkType, timeframe, range),
       },
       localization: {
         timeFormatter: (time: Time) => formatIstCrosshair(time, timeframe),
@@ -164,7 +208,7 @@ export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartC
       volumeSeriesRef.current = null;
       markersPluginRef.current = null;
     };
-  }, [timeframe]);
+  }, [timeframe, range]);
 
   // Sync candles (supports incremental replay updates via .update() and full resets via .setData())
   useEffect(() => {
@@ -199,21 +243,33 @@ export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartC
       volumeSeries.update({
         time: latestTime,
         value: latest.volume,
-        color: latest.close >= latest.open ? "rgba(34, 197, 94, 0.35)" : "rgba(239, 68, 68, 0.35)",
+        color:
+          latest.close >= latest.open
+            ? "rgba(34, 197, 94, 0.35)"
+            : "rgba(239, 68, 68, 0.35)",
       });
     } else {
-      const cData: CandlestickData<Time>[] = candles.map((c) => ({
-        time: c.time as UTCTimestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }));
-      const vData: HistogramData<Time>[] = candles.map((c) => ({
-        time: c.time as UTCTimestamp,
-        value: c.volume,
-        color: c.close >= c.open ? "rgba(34, 197, 94, 0.35)" : "rgba(239, 68, 68, 0.35)",
-      }));
+      const cData: CandlestickData<Time>[] = new Array(candles.length);
+      const vData: HistogramData<Time>[] = new Array(candles.length);
+      for (let i = 0; i < candles.length; i++) {
+        const c = candles[i];
+        const t = c.time as UTCTimestamp;
+        cData[i] = {
+          time: t,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        };
+        vData[i] = {
+          time: t,
+          value: c.volume,
+          color:
+            c.close >= c.open
+              ? "rgba(34, 197, 94, 0.35)"
+              : "rgba(239, 68, 68, 0.35)",
+        };
+      }
 
       candleSeries.setData(cData);
       volumeSeries.setData(vData);
@@ -224,7 +280,7 @@ export default function ChartCanvas({ candles, timeframe, markers = [] }: ChartC
     prevFirstTimeRef.current = firstTime;
   }, [candles]);
 
-  // Sync Buy/Sell markers (Phase 2 ready)
+  // Sync Buy/Sell markers
   useEffect(() => {
     const plugin = markersPluginRef.current;
     if (!plugin) return;
