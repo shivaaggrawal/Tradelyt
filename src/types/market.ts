@@ -38,11 +38,20 @@ export interface Candle {
   trading_date?: string;
 }
 
+export type ProductType = "DELIVERY" | "INTRADAY";
+
+export type PositionDirection = "LONG" | "SHORT";
+
 export type OrderSide = "BUY" | "SELL";
+
+export type OrderAction = "BUY" | "SELL" | "SHORT_SELL" | "SHORT_BUY";
+
+export const INTRADAY_LEVERAGE = 4;
 
 export interface TradeMarker {
   time: number;
   side: OrderSide;
+  action?: OrderAction;
   price: number;
   quantity: number;
 }
@@ -57,8 +66,11 @@ export interface PaperWallet {
 export interface PaperPosition {
   session_id: string;
   symbol: string;
+  product_type: ProductType;
+  direction: PositionDirection;
   quantity: number;
   avg_price: number;
+  margin_used: number;
 }
 
 export interface PaperOrder {
@@ -66,9 +78,13 @@ export interface PaperOrder {
   session_id: string;
   symbol: string;
   trading_date: string;
+  product_type: ProductType;
   side: OrderSide;
+  order_action: OrderAction;
+  leverage: number;
   quantity: number;
   price: number;
+  realized_pnl: number;
   candle_timestamp: number;
   created_at: string;
 }
@@ -76,6 +92,7 @@ export interface PaperOrder {
 export interface PendingLimitOrder {
   id: string;
   symbol: string;
+  productType: ProductType;
   side: OrderSide;
   quantity: number;
   targetPrice: number;

@@ -14,6 +14,7 @@ import {
   type PaperOrder,
   type PaperPosition,
   type PendingLimitOrder,
+  type ProductType,
   type Stock,
   type TimelineRange,
   type TradeMarker,
@@ -68,6 +69,9 @@ export default function HomePage() {
   const [orderSubmitting, setOrderSubmitting] = useState<boolean>(false);
   const [orderError, setOrderError] = useState<string | null>(null);
 
+  // Track which candle timestamps already fired EOD auto square-off
+  const eodSquaredRef = useRef<Set<string>>(new Set());
+
   // Initialize Guest Session & load portfolio
   useEffect(() => {
     const sid = getOrCreateGuestSessionId();
@@ -82,6 +86,7 @@ export default function HomePage() {
         if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
         if (Array.isArray(data.positions)) setPositions(data.positions);
         if (Array.isArray(data.orders)) setOrders(data.orders);
+        if (typeof data.totalRealizedPnl === "number") setRealizedPnl(data.totalRealizedPnl);
       })
       .catch(() => {
         if (active) setSessionId(sid);
@@ -277,7 +282,13 @@ export default function HomePage() {
   const isReplayActive = is1D && !isPreviewing && Boolean(currentCandle);
 
   const executeOrder = useCallback(
-    async (side: OrderSide, quantity: number, price: number, candleTimestamp: number) => {
+    async (
+      side: OrderSide,
+      quantity: number,
+      price: number,
+      candleTimestamp: number,
+      productType: ProductType = "DELIVERY"
+    ) => {
       if (!sessionId || !selectedSymbol || !selectedDate) return;
       setOrderSubmitting(true);
       setOrderError(null);
@@ -289,6 +300,7 @@ export default function HomePage() {
             sessionId,
             symbol: selectedSymbol,
             tradingDate: selectedDate,
+            productType,
             side,
             quantity,
             price,
@@ -302,7 +314,9 @@ export default function HomePage() {
         if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
         if (Array.isArray(data.positions)) setPositions(data.positions);
         if (Array.isArray(data.orders)) setOrders(data.orders);
-        if (typeof data.realizedPnl === "number" && data.realizedPnl !== 0) {
+        if (typeof data.totalRealizedPnl === "number") {
+          setRealizedPnl(data.totalRealizedPnl);
+        } else if (typeof data.realizedPnl === "number" && data.realizedPnl !== 0) {
           setRealizedPnl((prev) => Number((prev + data.realizedPnl).toFixed(2)));
         }
       } catch (err) {
@@ -333,7 +347,13 @@ export default function HomePage() {
     async function runTriggered() {
       if (!currentCandle) return;
       for (const order of triggered) {
-        await executeOrder(order.side, order.quantity, order.targetPrice, currentCandle.time);
+        await executeOrder(
+          order.side,
+          order.quantity,
+          order.targetPrice,
+          currentCandle.time,
+          order.productType
+        );
       }
       if (active) {
         setPendingOrders((prev) => prev.filter((p) => !triggeredIds.has(p.id)));
@@ -345,6 +365,33 @@ export default function HomePage() {
       active = false;
     };
   }, [isReplayActive, currentCandle, pendingOrders, selectedSymbol, executeOrder]);
+
+  // EOD Auto Square-Off for open INTRADAY (MIS) positions on the final candle of 1D replay
+  useEffect(() => {
+    if (!isReplayActive || !currentCandle || allCandles.length === 0) return;
+    if (replayIndex !== allCandles.length - 1) return;
+
+    const intradayPos = positions.find(
+      (p) => p.symbol === selectedSymbol && p.product_type === "INTRADAY" && p.quantity > 0
+    );
+    if (!intradayPos) return;
+
+    const eodKey = `${selectedSymbol}|${selectedDate}|${currentCandle.time}`;
+    if (eodSquaredRef.current.has(eodKey)) return;
+    eodSquaredRef.current.add(eodKey);
+
+    const exitSide: OrderSide = intradayPos.direction === "SHORT" ? "BUY" : "SELL";
+    void executeOrder(exitSide, intradayPos.quantity, currentCandle.close, currentCandle.time, "INTRADAY");
+  }, [
+    isReplayActive,
+    currentCandle,
+    replayIndex,
+    allCandles.length,
+    positions,
+    selectedSymbol,
+    selectedDate,
+    executeOrder,
+  ]);
 
   const chartMarkers: TradeMarker[] = useMemo(() => {
     if (!is1D || !selectedSymbol || !selectedDate) return [];
@@ -359,6 +406,7 @@ export default function HomePage() {
       .map((o) => ({
         time: o.candle_timestamp,
         side: o.side,
+        action: o.order_action,
         price: o.price,
         quantity: o.quantity,
       }));
@@ -391,14 +439,24 @@ export default function HomePage() {
     setIsPlaying(false);
     setIsPreviewing(true);
     setReplayIndex(0);
+    eodSquaredRef.current.clear();
   };
 
-  const handleMarketOrder = async (side: OrderSide, quantity: number) => {
+  const handleMarketOrder = async (
+    side: OrderSide,
+    quantity: number,
+    productType: ProductType
+  ) => {
     if (!currentCandle) return;
-    await executeOrder(side, quantity, currentCandle.close, currentCandle.time);
+    await executeOrder(side, quantity, currentCandle.close, currentCandle.time, productType);
   };
 
-  const handlePlaceLimitOrder = (side: OrderSide, quantity: number, targetPrice: number) => {
+  const handlePlaceLimitOrder = (
+    side: OrderSide,
+    quantity: number,
+    targetPrice: number,
+    productType: ProductType
+  ) => {
     if (!selectedSymbol || quantity <= 0 || targetPrice <= 0) return;
     setOrderError(null);
     setPendingOrders((prev) => [
@@ -406,11 +464,24 @@ export default function HomePage() {
       {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         symbol: selectedSymbol,
+        productType,
         side,
         quantity,
         targetPrice,
       },
     ]);
+  };
+
+  const handleSquareOffPosition = async (position: PaperPosition) => {
+    if (!currentCandle || position.symbol !== selectedSymbol) return;
+    const exitSide: OrderSide = position.direction === "SHORT" ? "BUY" : "SELL";
+    await executeOrder(
+      exitSide,
+      position.quantity,
+      currentCandle.close,
+      currentCandle.time,
+      position.product_type
+    );
   };
 
   const handleResetPortfolio = async () => {
@@ -430,6 +501,7 @@ export default function HomePage() {
       setOrders([]);
       setPendingOrders([]);
       setRealizedPnl(0);
+      eodSquaredRef.current.clear();
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : "Failed to reset wallet");
     } finally {
@@ -613,6 +685,7 @@ export default function HomePage() {
             error={orderError}
             onMarketOrder={handleMarketOrder}
             onPlaceLimitOrder={handlePlaceLimitOrder}
+            onSquareOffPosition={handleSquareOffPosition}
             onCancelPendingOrder={(id) =>
               setPendingOrders((prev) => prev.filter((p) => p.id !== id))
             }

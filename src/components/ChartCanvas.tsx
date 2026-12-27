@@ -287,13 +287,34 @@ export default function ChartCanvas({
 
     const seriesMarkers: SeriesMarker<Time>[] = [...markers]
       .sort((a, b) => a.time - b.time)
-      .map((m) => ({
-        time: m.time as UTCTimestamp,
-        position: m.side === "BUY" ? "belowBar" : "aboveBar",
-        color: m.side === "BUY" ? "#22c55e" : "#ef4444",
-        shape: m.side === "BUY" ? "arrowUp" : "arrowDown",
-        text: m.side === "BUY" ? `B ${m.quantity}` : `S ${m.quantity}`,
-      }));
+      .map((m) => {
+        const action = m.action ?? m.side;
+        if (action === "SHORT_SELL") {
+          return {
+            time: m.time as UTCTimestamp,
+            position: "aboveBar" as const,
+            color: "#fb7185",
+            shape: "arrowDown" as const,
+            text: `SS ${m.quantity}`,
+          };
+        }
+        if (action === "SHORT_BUY") {
+          return {
+            time: m.time as UTCTimestamp,
+            position: "belowBar" as const,
+            color: "#22d3ee",
+            shape: "arrowUp" as const,
+            text: `SB ${m.quantity}`,
+          };
+        }
+        return {
+          time: m.time as UTCTimestamp,
+          position: m.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
+          color: m.side === "BUY" ? "#22c55e" : "#ef4444",
+          shape: m.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
+          text: m.side === "BUY" ? `B ${m.quantity}` : `S ${m.quantity}`,
+        };
+      });
 
     plugin.setMarkers(seriesMarkers);
   }, [markers]);

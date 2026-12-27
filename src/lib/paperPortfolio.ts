@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { round2 } from "@/lib/margin";
 import type { PaperOrder, PaperPosition, PaperWallet } from "@/types/market";
 
 export const INITIAL_CASH_BALANCE = 100000;
@@ -43,6 +44,7 @@ export async function loadPortfolio(sessionId: string): Promise<{
   wallet: PaperWallet;
   positions: PaperPosition[];
   orders: PaperOrder[];
+  totalRealizedPnl: number;
 }> {
   const admin = getSupabaseAdmin();
   const wallet = await ensureWallet(sessionId);
@@ -50,12 +52,14 @@ export async function loadPortfolio(sessionId: string): Promise<{
   const [{ data: posRows, error: posErr }, { data: ordRows, error: ordErr }] = await Promise.all([
     admin
       .from("paper_positions")
-      .select("session_id, symbol, quantity, avg_price")
+      .select("session_id, symbol, product_type, direction, quantity, avg_price, margin_used")
       .eq("session_id", sessionId)
       .order("symbol", { ascending: true }),
     admin
       .from("paper_orders")
-      .select("id, session_id, symbol, trading_date, side, quantity, price, candle_timestamp, created_at")
+      .select(
+        "id, session_id, symbol, trading_date, product_type, side, order_action, leverage, quantity, price, realized_pnl, candle_timestamp, created_at"
+      )
       .eq("session_id", sessionId)
       .order("id", { ascending: false })
       .limit(200),
@@ -67,8 +71,11 @@ export async function loadPortfolio(sessionId: string): Promise<{
   const positions: PaperPosition[] = (posRows ?? []).map((p) => ({
     session_id: p.session_id,
     symbol: p.symbol,
+    product_type: p.product_type ?? "DELIVERY",
+    direction: p.direction ?? "LONG",
     quantity: Number(p.quantity),
     avg_price: Number(p.avg_price),
+    margin_used: Number(p.margin_used ?? 0),
   }));
 
   const orders: PaperOrder[] = (ordRows ?? []).map((o) => ({
@@ -76,12 +83,18 @@ export async function loadPortfolio(sessionId: string): Promise<{
     session_id: o.session_id,
     symbol: o.symbol,
     trading_date: o.trading_date,
+    product_type: o.product_type ?? "DELIVERY",
     side: o.side,
+    order_action: o.order_action ?? o.side,
+    leverage: Number(o.leverage ?? 1),
     quantity: Number(o.quantity),
     price: Number(o.price),
+    realized_pnl: Number(o.realized_pnl ?? 0),
     candle_timestamp: Number(o.candle_timestamp),
     created_at: o.created_at,
   }));
 
-  return { wallet, positions, orders };
+  const totalRealizedPnl = round2(orders.reduce((sum, o) => sum + o.realized_pnl, 0));
+
+  return { wallet, positions, orders, totalRealizedPnl };
 }
