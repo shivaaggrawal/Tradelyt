@@ -1,6 +1,5 @@
 "use client";
 
-import DateCalendarPicker from "@/components/DateCalendarPicker";
 import {
   TIMELINE_OPTIONS,
   TIMELINE_TIMEFRAME_MAP,
@@ -10,29 +9,22 @@ import {
 interface TimelineBarProps {
   selectedRange: TimelineRange;
   onSelectRange: (range: TimelineRange) => void;
-  selectedDate: string;
-  availableDates: string[];
-  onSelectDate: (date: string) => void;
   disabled?: boolean;
 }
 
 export default function TimelineBar({
   selectedRange,
   onSelectRange,
-  selectedDate,
-  availableDates,
-  onSelectDate,
   disabled = false,
 }: TimelineBarProps) {
   const activeTimeframe = TIMELINE_TIMEFRAME_MAP[selectedRange];
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5">
-      {/* Timeline Pill Buttons */}
+    <div className="flex flex-wrap items-center gap-2">
       <div
         role="group"
         aria-label="Chart timeline range"
-        className="flex flex-wrap items-center gap-2"
+        className="flex flex-wrap items-center gap-1 rounded-full border border-border-subtle bg-inset p-0.5"
       >
         {TIMELINE_OPTIONS.map((option) => {
           const isActive = option === selectedRange;
@@ -43,10 +35,10 @@ export default function TimelineBar({
               onClick={() => onSelectRange(option)}
               disabled={disabled}
               aria-pressed={isActive}
-              className={`min-w-[46px] rounded-full border px-3.5 py-1.5 text-xs font-semibold tracking-wide transition disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`min-w-[38px] cursor-pointer rounded-full px-2.5 py-1 font-mono text-[11px] font-semibold tracking-wide transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 isActive
-                  ? "border-slate-300 bg-slate-800 text-white shadow-sm"
-                  : "border-slate-700/80 bg-transparent text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                  ? "bg-[#f4f4f6] text-[#0d0d11]"
+                  : "text-text-muted hover:text-text-primary"
               }`}
             >
               {option}
@@ -55,25 +47,13 @@ export default function TimelineBar({
         })}
       </div>
 
-      {/* Right Context: Calendar picker for 1D, resolution pill for multi-day/daily ranges */}
-      <div className="flex items-center gap-2">
-        {selectedRange === "1D" ? (
-          <DateCalendarPicker
-            selectedDate={selectedDate}
-            availableDates={availableDates}
-            disabled={disabled}
-            onSelectDate={onSelectDate}
-          />
-        ) : (
-          <span className="rounded-full border border-slate-700/70 bg-slate-950/70 px-3 py-1 text-[11px] font-medium text-slate-400">
-            {selectedRange === "1M"
-              ? "30m (from 1m)"
-              : activeTimeframe === "1m"
-                ? "1m candles"
-                : "1D candles"}
-          </span>
-        )}
-      </div>
+      <span className="hidden rounded-full border border-border-subtle bg-inset px-2.5 py-1 font-mono text-[11px] font-medium text-text-muted sm:inline-flex">
+        {selectedRange === "1M"
+          ? "30m agg"
+          : activeTimeframe === "1m"
+            ? "1m candles"
+            : "1D candles"}
+      </span>
     </div>
   );
 }

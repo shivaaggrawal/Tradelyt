@@ -1,12 +1,196 @@
 @import "tailwindcss";
 
-:root {
-  --background: #0b0f17;
-  --foreground: #e2e8f0;
+@theme inline {
+  /* Surfaces (carbon-violet obsidian matching landing page) */
+  --color-canvas: #0d0d11;
+  --color-surface: #111218;
+  --color-elevated: #171820;
+  --color-inset: #0a0b0f;
+
+  /* Hairline borders */
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
+  --color-border-default: rgba(255, 255, 255, 0.14);
+  --color-border-strong: rgba(255, 255, 255, 0.24);
+
+  /* Typography colors */
+  --color-text-primary: #f4f4f6;
+  --color-text-secondary: #cbd0d9;
+  --color-text-muted: #8d909c;
+  --color-text-disabled: #555762;
+
+  /* Semantic brand & trading signals */
+  --color-brand: #c4ff4d;
+  --color-brand-hover: #d4ff73;
+  --color-violet: #7b61ff;
+  --color-bull: #26a69a;
+  --color-bull-bright: #34d399;
+  --color-bear: #ef5350;
+  --color-bear-bright: #fb7185;
+  --color-amber: #f59e0b;
+  --color-cyan: #22d3ee;
+  --color-focus: #c4ff4d;
+
+  /* Font families */
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-display: var(--font-unbounded), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
+:root {
+  color-scheme: dark;
+  --background: #0d0d11;
+  --foreground: #f4f4f6;
+}
+
+html,
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
+}
+
+/* Enforce tabular numerals on monospace financial readouts */
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Accessible global keyboard focus ring */
+:focus-visible {
+  outline: 2px solid #c4ff4d;
+  outline-offset: 2px;
+}
+
+/* Remove default ugly focus ring on mouse click inside custom wrappers */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Subtle dark terminal scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3448 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #2a3448;
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #3d4b66;
+}
+
+/* Reduced motion guard */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle hero grid backdrop for SaaS landing */
+.bg-terminal-grid {
+  background-image:
+    linear-gradient(to right, rgba(30, 38, 54, 0.45) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(30, 38, 54, 0.45) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes subtle-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.animate-live-dot {
+  animation: subtle-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* ---- Editorial landing language (delbueno-inspired) ---- */
+.bg-editorial-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.text-gradient-accent {
+  background: linear-gradient(92deg, #7b61ff 0%, #8f9cff 38%, #c4ff4d 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.bg-gradient-accent {
+  background: linear-gradient(90deg, #7b61ff 0%, #c4ff4d 100%);
+}
+
+@keyframes float-speck {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(0, -14px, 0);
+    opacity: 0.9;
+  }
+}
+
+.animate-speck {
+  animation: float-speck 7s ease-in-out infinite;
+}
+
+@keyframes flow-dash {
+  from {
+    stroke-dashoffset: 180;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-flow-dash {
+  stroke-dasharray: 180;
+  animation: flow-dash 3.2s linear infinite;
+}
+
+@keyframes deck-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(48px, 32px, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-deck-enter {
+  animation: deck-card-enter 0.85s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes hero-line-up {
+  from {
+    transform: translate3d(0, 108%, 0);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.animate-hero-line {
+  animation: hero-line-up 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
 }

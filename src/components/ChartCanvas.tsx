@@ -6,12 +6,14 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
+  LineStyle,
   TickMarkType,
   createChart,
   createSeriesMarkers,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type SeriesMarker,
@@ -25,6 +27,7 @@ interface ChartCanvasProps {
   timeframe: Timeframe;
   range?: TimelineRange;
   markers?: TradeMarker[];
+  activePositionLine?: { price: number; direction: "LONG" | "SHORT"; label: string } | null;
 }
 
 const IST_TZ = "Asia/Kolkata";
@@ -88,7 +91,6 @@ function formatIstTick(
     return DAY_MONTH_FMT.format(date);
   }
 
-  // Multi-day 1m charts (1W, 1M): show dates on day/month/year boundaries, HH:mm intraday
   if (
     range !== "1D" &&
     (tickMarkType === TickMarkType.Year ||
@@ -117,12 +119,14 @@ export default function ChartCanvas({
   timeframe,
   range = "1D",
   markers = [],
+  activePositionLine = null,
 }: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const priceLineRef = useRef<IPriceLine | null>(null);
 
   const prevLengthRef = useRef<number>(0);
   const prevFirstTimeRef = useRef<number | null>(null);
@@ -133,21 +137,36 @@ export default function ChartCanvas({
 
     const chart = createChart(container, {
       layout: {
-        background: { type: ColorType.Solid, color: "#0b0f17" },
-        textColor: "#94a3b8",
+        background: { type: ColorType.Solid, color: "#0d0d11" },
+        textColor: "#8d909c",
+        fontFamily:
+          "var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace",
+        fontSize: 11,
       },
       grid: {
-        vertLines: { color: "#1e293b" },
-        horzLines: { color: "#1e293b" },
+        vertLines: { color: "rgba(255, 255, 255, 0.05)" },
+        horzLines: { color: "rgba(255, 255, 255, 0.05)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
+        vertLine: {
+          color: "rgba(255, 255, 255, 0.25)",
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: "#171820",
+        },
+        horzLine: {
+          color: "rgba(255, 255, 255, 0.25)",
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: "#171820",
+        },
       },
       rightPriceScale: {
-        borderColor: "#1e293b",
+        borderColor: "rgba(255, 255, 255, 0.08)",
       },
       timeScale: {
-        borderColor: "#1e293b",
+        borderColor: "rgba(255, 255, 255, 0.08)",
         timeVisible: timeframe !== "1d",
         secondsVisible: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
@@ -157,15 +176,15 @@ export default function ChartCanvas({
         timeFormatter: (time: Time) => formatIstCrosshair(time, timeframe),
       },
       width: container.clientWidth,
-      height: container.clientHeight || 460,
+      height: container.clientHeight || 420,
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#22c55e",
-      downColor: "#ef4444",
+      upColor: "#26a69a",
+      downColor: "#ef5350",
       borderVisible: false,
-      wickUpColor: "#22c55e",
-      wickDownColor: "#ef4444",
+      wickUpColor: "#26a69a",
+      wickDownColor: "#ef5350",
     });
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
@@ -186,6 +205,7 @@ export default function ChartCanvas({
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     markersPluginRef.current = markersPlugin;
+    priceLineRef.current = null;
     prevLengthRef.current = 0;
     prevFirstTimeRef.current = null;
 
@@ -207,6 +227,7 @@ export default function ChartCanvas({
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
       markersPluginRef.current = null;
+      priceLineRef.current = null;
     };
   }, [timeframe, range]);
 
@@ -245,8 +266,8 @@ export default function ChartCanvas({
         value: latest.volume,
         color:
           latest.close >= latest.open
-            ? "rgba(34, 197, 94, 0.35)"
-            : "rgba(239, 68, 68, 0.35)",
+            ? "rgba(38, 166, 154, 0.35)"
+            : "rgba(239, 83, 80, 0.35)",
       });
     } else {
       const cData: CandlestickData<Time>[] = new Array(candles.length);
@@ -266,8 +287,8 @@ export default function ChartCanvas({
           value: c.volume,
           color:
             c.close >= c.open
-              ? "rgba(34, 197, 94, 0.35)"
-              : "rgba(239, 68, 68, 0.35)",
+              ? "rgba(38, 166, 154, 0.35)"
+              : "rgba(239, 83, 80, 0.35)",
         };
       }
 
@@ -279,6 +300,28 @@ export default function ChartCanvas({
     prevLengthRef.current = candles.length;
     prevFirstTimeRef.current = firstTime;
   }, [candles]);
+
+  // Sync average entry price line for active position
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+
+    if (priceLineRef.current) {
+      candleSeries.removePriceLine(priceLineRef.current);
+      priceLineRef.current = null;
+    }
+
+    if (activePositionLine && activePositionLine.price > 0) {
+      priceLineRef.current = candleSeries.createPriceLine({
+        price: activePositionLine.price,
+        color: activePositionLine.direction === "LONG" ? "#26a69a" : "#ef5350",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: activePositionLine.label,
+      });
+    }
+  }, [activePositionLine, timeframe, range]);
 
   // Sync Buy/Sell markers
   useEffect(() => {
@@ -310,7 +353,7 @@ export default function ChartCanvas({
         return {
           time: m.time as UTCTimestamp,
           position: m.side === "BUY" ? ("belowBar" as const) : ("aboveBar" as const),
-          color: m.side === "BUY" ? "#22c55e" : "#ef4444",
+          color: m.side === "BUY" ? "#26a69a" : "#ef5350",
           shape: m.side === "BUY" ? ("arrowUp" as const) : ("arrowDown" as const),
           text: m.side === "BUY" ? `B ${m.quantity}` : `S ${m.quantity}`,
         };
@@ -322,7 +365,9 @@ export default function ChartCanvas({
   return (
     <div
       ref={containerRef}
-      className="h-[460px] w-full overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17]"
+      role="img"
+      aria-label="Interactive NSE candlestick price and volume chart"
+      className="h-[340px] w-full overflow-hidden bg-canvas lg:h-full lg:min-h-[220px]"
     />
   );
 }

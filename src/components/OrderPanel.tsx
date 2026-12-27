@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { RotateCcw, TrendingDown, TrendingUp, Wallet, X, Zap } from "lucide-react";
+import { AlertTriangle, Check, RotateCcw, TrendingDown, TrendingUp, Wallet, Zap } from "lucide-react";
 import {
   calculateMarginPerShare,
   calculateMaxQuantity,
@@ -12,11 +12,8 @@ import {
 import {
   INTRADAY_LEVERAGE,
   type Candle,
-  type OrderAction,
   type OrderSide,
-  type PaperOrder,
   type PaperPosition,
-  type PendingLimitOrder,
   type ProductType,
 } from "@/types/market";
 
@@ -27,8 +24,7 @@ interface OrderPanelProps {
   cashBalance: number;
   realizedPnl: number;
   positions: PaperPosition[];
-  orders: PaperOrder[];
-  pendingOrders: PendingLimitOrder[];
+  pendingCount: number;
   submitting: boolean;
   error: string | null;
   onMarketOrder: (side: OrderSide, quantity: number, productType: ProductType) => Promise<void>;
@@ -38,8 +34,6 @@ interface OrderPanelProps {
     targetPrice: number,
     productType: ProductType
   ) => void;
-  onSquareOffPosition: (position: PaperPosition) => Promise<void>;
-  onCancelPendingOrder: (id: string) => void;
   onResetPortfolio: () => Promise<void>;
 }
 
@@ -52,28 +46,6 @@ function formatInr(val: number): string {
   });
 }
 
-function formatIstTime(unixSeconds: number): string {
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(unixSeconds * 1000));
-}
-
-function getActionBadge(action: OrderAction): { label: string; className: string } {
-  switch (action) {
-    case "SHORT_SELL":
-      return { label: "SHORT SELL", className: "text-rose-400" };
-    case "SHORT_BUY":
-      return { label: "SHORT BUY", className: "text-cyan-400" };
-    case "SELL":
-      return { label: "SELL", className: "text-rose-400" };
-    default:
-      return { label: "BUY", className: "text-emerald-400" };
-  }
-}
-
 export default function OrderPanel({
   symbol,
   currentCandle,
@@ -81,21 +53,18 @@ export default function OrderPanel({
   cashBalance,
   realizedPnl,
   positions,
-  orders,
-  pendingOrders,
+  pendingCount,
   submitting,
   error,
   onMarketOrder,
   onPlaceLimitOrder,
-  onSquareOffPosition,
-  onCancelPendingOrder,
   onResetPortfolio,
 }: OrderPanelProps) {
   const [productType, setProductType] = useState<ProductType>("INTRADAY");
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
   const [qtyInput, setQtyInput] = useState<string>("10");
   const [limitPriceInput, setLimitPriceInput] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"POSITIONS" | "ORDERS">("POSITIONS");
+  const [confirmReset, setConfirmReset] = useState<boolean>(false);
 
   const isIntraday = productType === "INTRADAY";
   const quantity = Math.max(0, Math.floor(Number(qtyInput) || 0));
@@ -107,6 +76,11 @@ export default function OrderPanel({
   const requiredMargin = calculateRequiredMargin(quantity, effectivePrice, productType);
   const maxQty = calculateMaxQuantity(cashBalance, effectivePrice, productType);
   const buyingPower = isIntraday ? cashBalance * INTRADAY_LEVERAGE : cashBalance;
+
+  const limitDistancePct = useMemo(() => {
+    if (orderType !== "LIMIT" || execPrice <= 0 || targetPrice <= 0) return null;
+    return ((targetPrice - execPrice) / execPrice) * 100;
+  }, [orderType, execPrice, targetPrice]);
 
   const activeDeliveryPos = useMemo(
     () => positions.find((p) => p.symbol === symbol && p.product_type === "DELIVERY"),
@@ -182,15 +156,13 @@ export default function OrderPanel({
       return orderType === "MARKET" ? "Buy" : "Limit Buy";
     }
     if (activeIntradayPos?.direction === "SHORT") {
-      if (quantity > activeIntradayPos.quantity) {
-        return "Cover / Flip";
-      }
+      if (quantity > activeIntradayPos.quantity) return "Cover / Flip";
       return orderType === "MARKET" ? "Short Buy" : "Limit Cover";
     }
     if (activeIntradayPos?.direction === "LONG") {
       return orderType === "MARKET" ? "Buy More" : "Limit Buy";
     }
-    return orderType === "MARKET" ? "Buy (Long)" : "Limit Buy";
+    return orderType === "MARKET" ? "Buy / Long" : "Limit Buy";
   }, [isIntraday, orderType, activeIntradayPos, quantity]);
 
   const sellButtonLabel = useMemo(() => {
@@ -198,9 +170,7 @@ export default function OrderPanel({
       return orderType === "MARKET" ? "Sell" : "Limit Sell";
     }
     if (activeIntradayPos?.direction === "LONG") {
-      if (quantity > activeIntradayPos.quantity) {
-        return "Sell / Flip";
-      }
+      if (quantity > activeIntradayPos.quantity) return "Sell / Flip";
       return orderType === "MARKET" ? "Sell" : "Limit Sell";
     }
     if (activeIntradayPos?.direction === "SHORT") {
@@ -208,6 +178,25 @@ export default function OrderPanel({
     }
     return orderType === "MARKET" ? "Short Sell" : "Limit Short";
   }, [isIntraday, orderType, activeIntradayPos, quantity]);
+
+  const disabledHint = useMemo(() => {
+    if (!isReplayActive) {
+      return "Start replay or step +1m to enable order execution.";
+    }
+    if (!isIntraday && deliveryHeldQty === 0) {
+      return "Delivery (CNC) is long-only. Switch to MIS 4× to short sell.";
+    }
+    if (quantity <= 0) {
+      return "Enter a valid quantity of at least 1 share.";
+    }
+    if (!canBuy && buyPreview?.error) {
+      return buyPreview.error;
+    }
+    if (!canSell && sellPreview?.error) {
+      return sellPreview.error;
+    }
+    return null;
+  }, [isReplayActive, isIntraday, deliveryHeldQty, quantity, canBuy, canSell, buyPreview, sellPreview]);
 
   const handleAction = async (side: OrderSide) => {
     if (orderType === "MARKET") {
@@ -217,95 +206,126 @@ export default function OrderPanel({
     }
   };
 
+  const handleConfirmReset = async () => {
+    await onResetPortfolio();
+    setConfirmReset(false);
+  };
+
   return (
-    <aside className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-      {/* Header & Reset */}
-      <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+    <aside className="flex h-full flex-col gap-3 overflow-y-auto bg-surface p-3.5">
+      {/* Header & Safe Reset */}
+      <div className="flex items-center justify-between border-b border-border-subtle pb-2.5">
         <div className="flex items-center gap-2">
-          <Wallet className="h-4 w-4 text-emerald-400" />
-          <h2 className="text-sm font-semibold text-white">Paper Trading</h2>
+          <Wallet className="h-4 w-4 text-brand" aria-hidden="true" />
+          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-text-secondary">
+            Order Ticket
+          </h2>
         </div>
-        <button
-          type="button"
-          onClick={onResetPortfolio}
-          disabled={submitting}
-          title="Reset guest wallet to ₹1,00,000"
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-slate-700 disabled:opacity-40"
-        >
-          <RotateCcw className="h-3 w-3" />
-          Reset Wallet
-        </button>
+
+        {confirmReset ? (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleConfirmReset}
+              disabled={submitting}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-bear px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-bear-bright"
+            >
+              <Check className="h-3 w-3" aria-hidden="true" />
+              Confirm
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmReset(false)}
+              className="cursor-pointer rounded-md border border-border-default bg-inset px-2 py-1 text-[11px] font-medium text-text-muted hover:text-text-primary"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmReset(true)}
+            disabled={submitting}
+            title="Reset guest wallet to ₹1,00,000"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-default bg-inset px-2 py-1 text-[11px] font-medium text-text-muted transition-colors hover:border-border-strong hover:text-text-primary disabled:opacity-40"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            Reset
+          </button>
+        )}
       </div>
 
-      {/* Wallet & P&L Metrics */}
-      <div className="grid grid-cols-2 gap-2 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-          <p className="text-slate-400">Available Cash</p>
+      {/* Wallet & P&L Grid */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <div className="rounded-lg border border-border-subtle bg-inset px-2.5 py-2">
+          <p className="text-[11px] text-text-muted">Cash Available</p>
           <p
-            className={`mt-0.5 font-mono text-sm font-semibold ${
-              cashBalance < 0 ? "text-rose-400" : "text-white"
+            className={`mt-0.5 font-mono text-xs font-semibold ${
+              cashBalance < 0 ? "text-bear-bright" : "text-text-primary"
             }`}
           >
             {cashBalance < 0 ? "-" : ""}₹{formatInr(Math.abs(cashBalance))}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-          <p className="text-slate-400">Unrealized P&L</p>
+        <div className="rounded-lg border border-border-subtle bg-inset px-2.5 py-2">
+          <p className="text-[11px] text-text-muted">Unrealized</p>
           <p
-            className={`mt-0.5 font-mono text-sm font-semibold ${
-              activeUnrealizedPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+            className={`mt-0.5 font-mono text-xs font-semibold ${
+              activeUnrealizedPnl >= 0 ? "text-bull-bright" : "text-bear-bright"
             }`}
           >
             {activeUnrealizedPnl >= 0 ? "+" : "-"}₹{formatInr(Math.abs(activeUnrealizedPnl))}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-          <p className="text-slate-400">Realized P&L</p>
+        <div className="rounded-lg border border-border-subtle bg-inset px-2.5 py-2">
+          <p className="text-[11px] text-text-muted">Realized P&L</p>
           <p
-            className={`mt-0.5 font-mono text-sm font-semibold ${
-              realizedPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+            className={`mt-0.5 font-mono text-xs font-semibold ${
+              realizedPnl >= 0 ? "text-bull-bright" : "text-bear-bright"
             }`}
           >
             {realizedPnl >= 0 ? "+" : "-"}₹{formatInr(Math.abs(realizedPnl))}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-          <p className="text-slate-400">Margin Used (MIS)</p>
-          <p className="mt-0.5 font-mono text-sm font-semibold text-amber-300">
+        <div className="rounded-lg border border-border-subtle bg-inset px-2.5 py-2">
+          <p className="text-[11px] text-text-muted">MIS Margin</p>
+          <p className="mt-0.5 font-mono text-xs font-semibold text-amber">
             ₹{formatInr(totalMarginUsed)}
           </p>
         </div>
       </div>
 
-      {/* Product Mode Switch: Delivery vs Intraday 4x */}
-      <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs font-semibold">
+      {/* Product Mode: Delivery vs Intraday 4× */}
+      <div className="grid grid-cols-2 gap-0.5 rounded-lg border border-border-subtle bg-inset p-0.5 text-xs font-semibold">
         <button
           type="button"
           onClick={() => setProductType("DELIVERY")}
-          className={`rounded-md py-1.5 transition ${
+          aria-pressed={productType === "DELIVERY"}
+          className={`cursor-pointer rounded-md py-1.5 transition-colors ${
             productType === "DELIVERY"
-              ? "bg-slate-800 text-white"
-              : "text-slate-400 hover:text-slate-200"
+              ? "bg-elevated text-text-primary ring-1 ring-border-default"
+              : "text-text-muted hover:text-text-secondary"
           }`}
         >
-          Delivery (CNC)
+          CNC (1×)
         </button>
         <button
           type="button"
           onClick={() => setProductType("INTRADAY")}
-          className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 transition ${
+          aria-pressed={productType === "INTRADAY"}
+          className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 transition-colors ${
             productType === "INTRADAY"
-              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-              : "text-slate-400 hover:text-slate-200"
+              ? "bg-amber/15 text-amber ring-1 ring-amber/40"
+              : "text-text-muted hover:text-text-secondary"
           }`}
         >
-          <Zap className="h-3 w-3" />
-          Intraday 4×
+          <Zap className="h-3 w-3" aria-hidden="true" />
+          MIS 4×
         </button>
       </div>
 
-      {/* Order Mode Switch */}
-      <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs font-semibold">
+      {/* Order Type: Market vs Limit/SL */}
+      <div className="grid grid-cols-2 gap-0.5 rounded-lg border border-border-subtle bg-inset p-0.5 text-xs font-semibold">
         {(["MARKET", "LIMIT"] as const).map((mode) => (
           <button
             key={mode}
@@ -316,10 +336,11 @@ export default function OrderPanel({
                 setLimitPriceInput(execPrice.toFixed(2));
               }
             }}
-            className={`rounded-md py-1.5 transition ${
+            aria-pressed={orderType === mode}
+            className={`cursor-pointer rounded-md py-1.5 transition-colors ${
               orderType === mode
-                ? "bg-slate-800 text-white"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-elevated text-text-primary ring-1 ring-border-default"
+                : "text-text-muted hover:text-text-secondary"
             }`}
           >
             {mode === "MARKET" ? "Market" : "Limit / SL"}
@@ -329,10 +350,10 @@ export default function OrderPanel({
 
       {/* Quantity Input */}
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-xs">
-          <label htmlFor="order-qty" className="text-slate-400">
+        <div className="flex items-center justify-between text-[11px]">
+          <label htmlFor="order-qty" className="font-medium text-text-muted">
             Quantity{" "}
-            <span className="text-[11px] text-slate-500">
+            <span className="text-text-secondary">
               (
               {activeModePosition
                 ? `${activeModePosition.direction} ${activeModePosition.quantity}`
@@ -340,10 +361,11 @@ export default function OrderPanel({
               )
             </span>
           </label>
-          <span className="font-mono text-slate-300">
-            LTP: ₹{execPrice > 0 ? formatInr(execPrice) : "--"}
+          <span className="font-mono text-text-secondary">
+            LTP ₹{execPrice > 0 ? formatInr(execPrice) : "--"}
           </span>
         </div>
+
         <input
           id="order-qty"
           type="number"
@@ -351,15 +373,16 @@ export default function OrderPanel({
           step={1}
           value={qtyInput}
           onChange={(e) => setQtyInput(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white outline-none focus:border-emerald-500"
+          className="h-9 rounded-lg border border-border-default bg-inset px-3 font-mono text-sm font-medium text-text-primary transition-colors focus:border-brand focus:outline-none"
         />
-        <div className="flex gap-1.5">
+
+        <div className="flex gap-1">
           {QTY_PRESETS.map((preset) => (
             <button
               key={preset}
               type="button"
               onClick={() => setQtyInput(String(preset))}
-              className="flex-1 rounded border border-slate-800 bg-slate-950 py-1 text-[11px] font-mono text-slate-300 hover:border-slate-700 hover:text-white"
+              className="flex-1 cursor-pointer rounded-md border border-border-subtle bg-inset py-1 font-mono text-[11px] text-text-secondary transition-colors hover:border-border-strong hover:text-text-primary"
             >
               {preset}
             </button>
@@ -369,7 +392,7 @@ export default function OrderPanel({
               type="button"
               onClick={() => setQtyInput(String(maxQty))}
               title={`Fill max affordable quantity (${maxQty})`}
-              className="flex-1 rounded border border-amber-500/30 bg-amber-500/10 py-1 text-[11px] font-mono text-amber-300 hover:bg-amber-500/20"
+              className="flex-1 cursor-pointer rounded-md border border-amber/30 bg-amber/10 py-1 font-mono text-[11px] font-semibold text-amber transition-colors hover:bg-amber/20"
             >
               Max
             </button>
@@ -380,9 +403,21 @@ export default function OrderPanel({
       {/* Limit Price Input */}
       {orderType === "LIMIT" && (
         <div className="flex flex-col gap-1">
-          <label htmlFor="limit-price" className="text-xs text-slate-400">
-            Trigger Price (₹)
-          </label>
+          <div className="flex items-center justify-between text-[11px]">
+            <label htmlFor="limit-price" className="font-medium text-text-muted">
+              Trigger Price (₹)
+            </label>
+            {limitDistancePct !== null && (
+              <span
+                className={`font-mono font-medium ${
+                  limitDistancePct >= 0 ? "text-bull-bright" : "text-bear-bright"
+                }`}
+              >
+                {limitDistancePct >= 0 ? "+" : ""}
+                {limitDistancePct.toFixed(2)}% vs LTP
+              </span>
+            )}
+          </div>
           <input
             id="limit-price"
             type="number"
@@ -391,261 +426,102 @@ export default function OrderPanel({
             value={limitPriceInput}
             onChange={(e) => setLimitPriceInput(e.target.value)}
             placeholder={execPrice > 0 ? execPrice.toFixed(2) : "0.00"}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white outline-none focus:border-emerald-500"
+            className="h-9 rounded-lg border border-border-default bg-inset px-3 font-mono text-sm font-medium text-text-primary transition-colors focus:border-brand focus:outline-none"
           />
+          <p className="text-[11px] text-text-muted">
+            Session-only trigger: fills when candle range touches price.
+          </p>
         </div>
       )}
 
-      {/* Margin & Leverage Breakdown */}
-      <div className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2 text-[11px]">
-        <div className="flex items-center justify-between text-slate-400">
-          <span>Order Value</span>
-          <span className="font-mono font-medium text-slate-200">
+      {/* Margin Breakdown */}
+      <div className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-inset px-3 py-2.5 text-[11px]">
+        <div className="flex items-center justify-between">
+          <span className="text-text-muted">Order Value</span>
+          <span className="font-mono font-medium text-text-secondary">
             ₹{orderValue > 0 ? formatInr(orderValue) : "0.00"}
           </span>
         </div>
         {isIntraday && (
           <>
-            <div className="flex items-center justify-between text-slate-400">
-              <span>Margin / Share (¼)</span>
-              <span className="font-mono text-amber-300">
+            <div className="flex items-center justify-between">
+              <span className="text-text-muted">Margin / Share (25%)</span>
+              <span className="font-mono text-amber">
                 ₹{marginPerShare > 0 ? formatInr(marginPerShare) : "0.00"}
               </span>
             </div>
-            <div className="flex items-center justify-between text-slate-400">
-              <span>Buying Power (4×)</span>
-              <span className="font-mono text-slate-200">₹{formatInr(Math.max(0, buyingPower))}</span>
+            <div className="flex items-center justify-between">
+              <span className="text-text-muted">Buying Power (4×)</span>
+              <span className="font-mono text-text-secondary">
+                ₹{formatInr(Math.max(0, buyingPower))}
+              </span>
             </div>
           </>
         )}
-        <div className="flex items-center justify-between border-t border-slate-800/80 pt-1 text-slate-300">
-          <span>{isIntraday ? "Margin Required (25%)" : "Cash Required (100%)"}</span>
-          <span className="font-mono font-semibold text-white">
+        <div className="flex items-center justify-between border-t border-border-subtle pt-1.5">
+          <span className="font-medium text-text-secondary">
+            {isIntraday ? "Margin Required" : "Cash Required"}
+          </span>
+          <span className="font-mono font-semibold text-text-primary">
             ₹{requiredMargin > 0 ? formatInr(requiredMargin) : "0.00"}
           </span>
         </div>
       </div>
 
+      {/* Margin Alert */}
       {intradayMarginAlert && (
-        <p className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-medium text-rose-200">
-          Margin Warning: Unrealized loss has reached or exceeded locked MIS margin. Consider squaring off.
-        </p>
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-bear/40 bg-bear/12 px-2.5 py-2 text-[11px] font-medium text-bear-bright"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Unrealized loss has reached locked MIS margin. Consider squaring off.</span>
+        </div>
       )}
 
-      {!isReplayActive && (
-        <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-          Press <strong>Play</strong> or <strong>Step +1</strong> in 1m Replay to place orders.
-        </p>
-      )}
-
+      {/* Server/Order Error */}
       {error && (
-        <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+        <p
+          role="alert"
+          className="rounded-lg border border-bear/35 bg-bear/10 px-2.5 py-2 text-[11px] text-bear-bright"
+        >
           {error}
         </p>
       )}
 
-      {/* Buy / Sell (or Short Buy / Short Sell) Buttons */}
-      <div className="grid grid-cols-2 gap-2">
+      {/* Action Buttons */}
+      <div className="grid grid-cols-2 gap-2 pt-0.5">
         <button
           type="button"
           onClick={() => handleAction("BUY")}
           disabled={!canBuy}
-          className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-bull px-2 text-xs font-semibold text-white transition-colors hover:bg-bull-bright disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+          <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{buyButtonLabel}</span>
         </button>
         <button
           type="button"
           onClick={() => handleAction("SELL")}
           disabled={!canSell}
-          title={
-            !isIntraday && deliveryHeldQty === 0
-              ? "Delivery (CNC) is long-only. Switch to Intraday 4× to short sell."
-              : undefined
-          }
-          className="inline-flex items-center justify-center gap-1 rounded-lg bg-rose-600 px-2 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-bear px-2 text-xs font-semibold text-white transition-colors hover:bg-bear-bright disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+          <TrendingDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{sellButtonLabel}</span>
         </button>
       </div>
 
-      {/* Pending Limit Orders */}
-      {pendingOrders.length > 0 && (
-        <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Pending Limit Orders ({pendingOrders.length})
-          </p>
-          <div className="flex max-h-28 flex-col gap-1 overflow-y-auto">
-            {pendingOrders.map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs"
-              >
-                <span className="font-mono">
-                  <span
-                    className={
-                      p.side === "BUY" ? "font-semibold text-emerald-400" : "font-semibold text-rose-400"
-                    }
-                  >
-                    {p.side}
-                  </span>{" "}
-                  <span className="rounded bg-slate-800 px-1 py-0.5 text-[9px] text-amber-300">
-                    {p.productType === "INTRADAY" ? "MIS 4×" : "CNC"}
-                  </span>{" "}
-                  {p.quantity} {p.symbol.replace(".NS", "")} @ ₹{formatInr(p.targetPrice)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onCancelPendingOrder(p.id)}
-                  className="text-slate-500 hover:text-slate-200"
-                  title="Cancel pending order"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+      {/* Inline contextual disabled hint (accessible on touch/mobile) */}
+      {disabledHint && (
+        <p className="rounded-lg border border-border-subtle bg-inset/80 px-2.5 py-2 text-[11px] text-text-muted">
+          {disabledHint}
+        </p>
       )}
 
-      {/* Positions & Order History Tabs */}
-      <div className="flex flex-col gap-2 border-t border-slate-800 pt-3">
-        <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setActiveTab("POSITIONS")}
-            className={`rounded-md py-1 transition ${
-              activeTab === "POSITIONS" ? "bg-slate-800 text-white" : "text-slate-400"
-            }`}
-          >
-            Positions ({positions.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("ORDERS")}
-            className={`rounded-md py-1 transition ${
-              activeTab === "ORDERS" ? "bg-slate-800 text-white" : "text-slate-400"
-            }`}
-          >
-            Orders ({orders.length})
-          </button>
-        </div>
-
-        <div className="max-h-52 overflow-y-auto">
-          {activeTab === "POSITIONS" ? (
-            positions.length === 0 ? (
-              <p className="py-4 text-center text-xs text-slate-500">No open positions.</p>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {positions.map((pos) => {
-                  const ltp =
-                    pos.symbol === symbol && currentCandle ? currentCandle.close : pos.avg_price;
-                  const pnl = calculateUnrealizedPnl(pos, ltp);
-                  const canExit = isReplayActive && !submitting && pos.symbol === symbol;
-                  return (
-                    <div
-                      key={`${pos.symbol}-${pos.product_type}`}
-                      className="flex flex-col gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="font-semibold text-slate-200">
-                            {pos.symbol.replace(".NS", "")}
-                          </span>
-                          <span className="font-mono text-slate-400">×{pos.quantity}</span>
-                          <span
-                            className={`rounded px-1 py-0.5 text-[9px] font-semibold ${
-                              pos.product_type === "INTRADAY"
-                                ? "bg-amber-500/15 text-amber-300"
-                                : "bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            {pos.product_type === "INTRADAY" ? "MIS 4×" : "CNC"}
-                          </span>
-                          <span
-                            className={`rounded px-1 py-0.5 text-[9px] font-semibold ${
-                              pos.direction === "SHORT"
-                                ? "bg-rose-500/15 text-rose-300"
-                                : "bg-emerald-500/15 text-emerald-300"
-                            }`}
-                          >
-                            {pos.direction}
-                          </span>
-                        </div>
-                        <span
-                          className={`font-mono font-semibold ${
-                            pnl >= 0 ? "text-emerald-400" : "text-rose-400"
-                          }`}
-                        >
-                          {pnl >= 0 ? "+" : "-"}₹{formatInr(Math.abs(pnl))}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-mono text-slate-500">
-                          Avg ₹{formatInr(pos.avg_price)}
-                          {pos.product_type === "INTRADAY" &&
-                            ` • Margin ₹${formatInr(pos.margin_used)}`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onSquareOffPosition(pos)}
-                          disabled={!canExit}
-                          className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {pos.direction === "SHORT" ? "Cover" : "Exit"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )
-          ) : orders.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-500">No executed orders yet.</p>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {orders.map((ord) => {
-                const badge = getActionBadge(ord.order_action ?? ord.side);
-                return (
-                  <div
-                    key={ord.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className={`font-semibold ${badge.className}`}>{badge.label}</span>
-                        <span className="text-slate-200">
-                          {ord.quantity} {ord.symbol.replace(".NS", "")}
-                        </span>
-                        {ord.product_type === "INTRADAY" && (
-                          <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-300">
-                            MIS {ord.leverage}×
-                          </span>
-                        )}
-                      </div>
-                      <p className="font-mono text-[11px] text-slate-500">
-                        {ord.trading_date} • {formatIstTime(ord.candle_timestamp)} IST
-                        {ord.realized_pnl !== 0 && (
-                          <span
-                            className={`ml-1 ${
-                              ord.realized_pnl >= 0 ? "text-emerald-400" : "text-rose-400"
-                            }`}
-                          >
-                            ({ord.realized_pnl >= 0 ? "+" : "-"}₹
-                            {formatInr(Math.abs(ord.realized_pnl))})
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    <span className="font-mono text-slate-200">₹{formatInr(ord.price)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+      {/* Subtle footer summary */}
+      <div className="mt-auto flex items-center justify-between border-t border-border-subtle pt-2.5 text-[11px] text-text-muted">
+        <span>Active positions: {positions.length}</span>
+        <span>Pending limits: {pendingCount}</span>
       </div>
     </aside>
   );

@@ -1,716 +1,483 @@
-"use client";
-
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
-import { Activity, AlertCircle, CandlestickChart, TrendingUp } from "lucide-react";
-import OrderPanel from "@/components/OrderPanel";
-import ReplayControls, { type ReplaySpeed } from "@/components/ReplayControls";
-import TimelineBar from "@/components/TimelineBar";
-import { getOrCreateGuestSessionId } from "@/lib/guestSession";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import FlowDiagram from "@/components/landing/FlowDiagram";
+import HeroDeck from "@/components/landing/HeroDeck";
 import {
-  TIMELINE_TIMEFRAME_MAP,
-  type Candle,
-  type OrderSide,
-  type PaperOrder,
-  type PaperPosition,
-  type PendingLimitOrder,
-  type ProductType,
-  type Stock,
-  type TimelineRange,
-  type TradeMarker,
-} from "@/types/market";
+  HeadlineReveal,
+  PixelField,
+  Reveal,
+  ScrollProgressBar,
+} from "@/components/landing/MotionPrimitives";
 
-const ChartCanvas = dynamic(() => import("@/components/ChartCanvas"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-[460px] w-full items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f17] text-sm text-slate-400">
-      Loading chart...
-    </div>
-  ),
-});
+const SAMPLE_INSTRUMENTS = [
+  "NIFTY 50",
+  "RELIANCE",
+  "TCS",
+  "HDFCBANK",
+  "INFY",
+  "ICICIBANK",
+  "SBIN",
+  "BHARTIARTL",
+  "ITC",
+  "LT",
+  "KOTAKBANK",
+  "AXISBANK",
+  "HINDUNILVR",
+  "BAJFINANCE",
+  "MARUTI",
+  "SUNPHARMA",
+];
 
-function formatPrice(val?: number): string {
-  if (val === undefined || Number.isNaN(val)) return "--";
-  return val.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
+const TRADING_MODES = [
+  {
+    titleLines: ["Delivery", "CNC"],
+    pills: ["1× cash", "Long-only", "Multi-day"],
+    detail:
+      "Full-cash equity simulation using 100% of available funds. Ideal for practicing position sizing and clean swing entries without leverage.",
+  },
+  {
+    titleLines: ["Intraday", "MIS 4×"],
+    pills: ["25% margin", "Long & Short", "EOD auto-exit"],
+    detail:
+      "Go long, short sell, cover, or flip positions during 1m replay with real-time margin tracking and automatic square-off on the final 15:30 IST candle.",
+  },
+  {
+    titleLines: ["Limit / SL", "Triggers"],
+    pills: ["Target price", "Session-only", "Candle touch"],
+    detail:
+      "Queue trigger orders ahead of price. Fills automatically when a replaying candle's high–low range touches your target price, with live % distance vs LTP.",
+  },
+];
 
-export default function HomePage() {
-  const [stocks, setStocks] = useState<Stock[]>([]);
-  const [tradingDates, setTradingDates] = useState<string[]>([]);
-  const [selectedSymbol, setSelectedSymbol] = useState<string>("");
-  const [selectedDate, setSelectedDate] = useState<string>("");
-  const [timelineRange, setTimelineRange] = useState<TimelineRange>("1D");
-  const timeframe = TIMELINE_TIMEFRAME_MAP[timelineRange];
-  const is1D = timelineRange === "1D";
-
-  const [allCandles, setAllCandles] = useState<Candle[]>([]);
-  const [replayIndex, setReplayIndex] = useState<number>(0);
-  const [isPreviewing, setIsPreviewing] = useState<boolean>(true);
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [speed, setSpeed] = useState<ReplaySpeed>(1);
-
-  const [loadingMeta, setLoadingMeta] = useState<boolean>(true);
-  const [loadingCandles, setLoadingCandles] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // In-memory caches to keep switching across 1D/1W/1M/3M/6M/1Y/MAX fast
-  const candlesCacheRef = useRef<Map<string, { candles: Candle[]; resolvedDate: string | null }>>(
-    new Map()
-  );
-  const symbolDatesCacheRef = useRef<Map<string, string[]>>(new Map());
-
-  // Phase 2: Paper Trading state
-  const [sessionId, setSessionId] = useState<string>("");
-  const [cashBalance, setCashBalance] = useState<number>(100000);
-  const [realizedPnl, setRealizedPnl] = useState<number>(0);
-  const [positions, setPositions] = useState<PaperPosition[]>([]);
-  const [orders, setOrders] = useState<PaperOrder[]>([]);
-  const [pendingOrders, setPendingOrders] = useState<PendingLimitOrder[]>([]);
-  const [orderSubmitting, setOrderSubmitting] = useState<boolean>(false);
-  const [orderError, setOrderError] = useState<string | null>(null);
-
-  // Track which candle timestamps already fired EOD auto square-off
-  const eodSquaredRef = useRef<Set<string>>(new Set());
-
-  // Initialize Guest Session & load portfolio
-  useEffect(() => {
-    const sid = getOrCreateGuestSessionId();
-    if (!sid) return;
-
-    let active = true;
-    fetch(`/api/paper/portfolio?sessionId=${encodeURIComponent(sid)}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (!active) return;
-        setSessionId(sid);
-        if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
-        if (Array.isArray(data.positions)) setPositions(data.positions);
-        if (Array.isArray(data.orders)) setOrders(data.orders);
-        if (typeof data.totalRealizedPnl === "number") setRealizedPnl(data.totalRealizedPnl);
-      })
-      .catch(() => {
-        if (active) setSessionId(sid);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Load stocks & valid trading dates on mount
-  useEffect(() => {
-    let active = true;
-    async function fetchMetadata() {
-      setLoadingMeta(true);
-      setError(null);
-      try {
-        const res = await fetch("/api/stocks");
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to load stocks");
-        if (!active) return;
-
-        const loadedStocks: Stock[] = data.stocks ?? [];
-        const loadedDates: string[] = data.tradingDates ?? [];
-        setStocks(loadedStocks);
-        setTradingDates(loadedDates);
-
-        if (loadedStocks.length > 0) {
-          const defaultStock =
-            loadedStocks.find((s) => s.symbol === "RELIANCE.NS") ?? loadedStocks[0];
-          setSelectedSymbol(defaultStock.symbol);
-        }
-        if (loadedDates.length > 0) {
-          setSelectedDate(loadedDates[0]);
-        }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load metadata");
-        }
-      } finally {
-        if (active) setLoadingMeta(false);
-      }
-    }
-    fetchMetadata();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Load valid 1m trading dates whenever the selected stock changes
-  useEffect(() => {
-    if (!selectedSymbol) return;
-
-    const cached = symbolDatesCacheRef.current.get(selectedSymbol);
-    if (cached) {
-      setTradingDates(cached);
-      setSelectedDate((prev) => (cached.includes(prev) ? prev : cached[0] ?? ""));
-      return;
-    }
-
-    const controller = new AbortController();
-    let active = true;
-
-    async function fetchSymbolDates() {
-      try {
-        const res = await fetch(`/api/stocks?symbol=${encodeURIComponent(selectedSymbol)}`, {
-          signal: controller.signal,
-        });
-        const data = await res.json();
-        if (!res.ok || !active) return;
-
-        const dates: string[] = Array.isArray(data.tradingDates) ? data.tradingDates : [];
-        symbolDatesCacheRef.current.set(selectedSymbol, dates);
-        setTradingDates(dates);
-        setSelectedDate((prev) => (dates.includes(prev) ? prev : dates[0] ?? ""));
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-      }
-    }
-
-    fetchSymbolDates();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [selectedSymbol]);
-
-  // Load candles whenever symbol, timeline range, or (for 1D) date changes
-  useEffect(() => {
-    if (!selectedSymbol) return;
-
-    const cacheKey = is1D
-      ? `${selectedSymbol}|1D|${selectedDate || "latest"}`
-      : `${selectedSymbol}|${timelineRange}`;
-
-    const cached = candlesCacheRef.current.get(cacheKey);
-    if (cached) {
-      setIsPlaying(false);
-      setError(null);
-      setAllCandles(cached.candles);
-      setIsPreviewing(true);
-      setReplayIndex(0);
-      if (is1D && !selectedDate && cached.resolvedDate) {
-        setSelectedDate(cached.resolvedDate);
-      }
-      setLoadingCandles(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    let active = true;
-
-    async function fetchCandles() {
-      setLoadingCandles(true);
-      setIsPlaying(false);
-      setError(null);
-      try {
-        const params = new URLSearchParams({
-          symbol: selectedSymbol,
-          range: timelineRange,
-        });
-        if (is1D && selectedDate) {
-          params.set("date", selectedDate);
-        }
-        const res = await fetch(`/api/candles?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to load candles");
-        if (!active) return;
-
-        const loaded: Candle[] = data.candles ?? [];
-        const resolvedDate: string | null = data.resolvedDate ?? null;
-
-        candlesCacheRef.current.set(cacheKey, { candles: loaded, resolvedDate });
-        if (is1D && resolvedDate) {
-          candlesCacheRef.current.set(`${selectedSymbol}|1D|${resolvedDate}`, {
-            candles: loaded,
-            resolvedDate,
-          });
-        }
-
-        setAllCandles(loaded);
-        setIsPreviewing(true);
-        setReplayIndex(0);
-        if (is1D && !selectedDate && resolvedDate) {
-          setSelectedDate(resolvedDate);
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load candles");
-          setAllCandles([]);
-        }
-      } finally {
-        if (active) setLoadingCandles(false);
-      }
-    }
-
-    fetchCandles();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [selectedSymbol, timelineRange, selectedDate, is1D]);
-
-  // Replay timer loop (1D only)
-  useEffect(() => {
-    if (!isPlaying || isPreviewing || !is1D || allCandles.length === 0) return;
-
-    const intervalMs = Math.max(50, Math.round(1000 / speed));
-    const timer = setInterval(() => {
-      setReplayIndex((prev) => {
-        if (prev >= allCandles.length - 1) {
-          setIsPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, intervalMs);
-
-    return () => clearInterval(timer);
-  }, [isPlaying, isPreviewing, speed, is1D, allCandles.length]);
-
-  const visibleCandles = useMemo(() => {
-    if (allCandles.length === 0) return [];
-    if (!is1D || isPreviewing) return allCandles;
-    return allCandles.slice(0, replayIndex + 1);
-  }, [allCandles, replayIndex, is1D, isPreviewing]);
-
-  const currentCandle = visibleCandles[visibleCandles.length - 1];
-  const isUp = currentCandle ? currentCandle.close >= currentCandle.open : true;
-  const isReplayActive = is1D && !isPreviewing && Boolean(currentCandle);
-
-  const executeOrder = useCallback(
-    async (
-      side: OrderSide,
-      quantity: number,
-      price: number,
-      candleTimestamp: number,
-      productType: ProductType = "DELIVERY"
-    ) => {
-      if (!sessionId || !selectedSymbol || !selectedDate) return;
-      setOrderSubmitting(true);
-      setOrderError(null);
-      try {
-        const res = await fetch("/api/paper/orders", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId,
-            symbol: selectedSymbol,
-            tradingDate: selectedDate,
-            productType,
-            side,
-            quantity,
-            price,
-            candleTimestamp,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Order failed");
-        }
-        if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
-        if (Array.isArray(data.positions)) setPositions(data.positions);
-        if (Array.isArray(data.orders)) setOrders(data.orders);
-        if (typeof data.totalRealizedPnl === "number") {
-          setRealizedPnl(data.totalRealizedPnl);
-        } else if (typeof data.realizedPnl === "number" && data.realizedPnl !== 0) {
-          setRealizedPnl((prev) => Number((prev + data.realizedPnl).toFixed(2)));
-        }
-      } catch (err) {
-        setOrderError(err instanceof Error ? err.message : "Order failed");
-      } finally {
-        setOrderSubmitting(false);
-      }
-    },
-    [sessionId, selectedSymbol, selectedDate]
-  );
-
-  // Trigger pending Limit / Stop-Loss orders when low <= target <= high on a new candle
-  useEffect(() => {
-    if (!isReplayActive || !currentCandle || pendingOrders.length === 0) return;
-
-    const triggered = pendingOrders.filter(
-      (p) =>
-        p.symbol === selectedSymbol &&
-        currentCandle.low <= p.targetPrice &&
-        p.targetPrice <= currentCandle.high
-    );
-
-    if (triggered.length === 0) return;
-
-    const triggeredIds = new Set(triggered.map((t) => t.id));
-    let active = true;
-
-    async function runTriggered() {
-      if (!currentCandle) return;
-      for (const order of triggered) {
-        await executeOrder(
-          order.side,
-          order.quantity,
-          order.targetPrice,
-          currentCandle.time,
-          order.productType
-        );
-      }
-      if (active) {
-        setPendingOrders((prev) => prev.filter((p) => !triggeredIds.has(p.id)));
-      }
-    }
-
-    void runTriggered();
-    return () => {
-      active = false;
-    };
-  }, [isReplayActive, currentCandle, pendingOrders, selectedSymbol, executeOrder]);
-
-  // EOD Auto Square-Off for open INTRADAY (MIS) positions on the final candle of 1D replay
-  useEffect(() => {
-    if (!isReplayActive || !currentCandle || allCandles.length === 0) return;
-    if (replayIndex !== allCandles.length - 1) return;
-
-    const intradayPos = positions.find(
-      (p) => p.symbol === selectedSymbol && p.product_type === "INTRADAY" && p.quantity > 0
-    );
-    if (!intradayPos) return;
-
-    const eodKey = `${selectedSymbol}|${selectedDate}|${currentCandle.time}`;
-    if (eodSquaredRef.current.has(eodKey)) return;
-    eodSquaredRef.current.add(eodKey);
-
-    const exitSide: OrderSide = intradayPos.direction === "SHORT" ? "BUY" : "SELL";
-    void executeOrder(exitSide, intradayPos.quantity, currentCandle.close, currentCandle.time, "INTRADAY");
-  }, [
-    isReplayActive,
-    currentCandle,
-    replayIndex,
-    allCandles.length,
-    positions,
-    selectedSymbol,
-    selectedDate,
-    executeOrder,
-  ]);
-
-  const chartMarkers: TradeMarker[] = useMemo(() => {
-    if (!is1D || !selectedSymbol || !selectedDate) return [];
-    return orders
-      .filter((o) => {
-        if (o.symbol !== selectedSymbol || o.trading_date !== selectedDate) return false;
-        if (!isPreviewing && currentCandle) {
-          return o.candle_timestamp <= currentCandle.time;
-        }
-        return true;
-      })
-      .map((o) => ({
-        time: o.candle_timestamp,
-        side: o.side,
-        action: o.order_action,
-        price: o.price,
-        quantity: o.quantity,
-      }));
-  }, [orders, selectedSymbol, selectedDate, is1D, isPreviewing, currentCandle]);
-
-  const handleTogglePlay = () => {
-    if (allCandles.length === 0) return;
-    if (isPreviewing) {
-      setIsPreviewing(false);
-      setReplayIndex(0);
-      setIsPlaying(true);
-      return;
-    }
-    if (replayIndex >= allCandles.length - 1) return;
-    setIsPlaying((prev) => !prev);
-  };
-
-  const handleStepForward = () => {
-    if (allCandles.length === 0) return;
-    setIsPlaying(false);
-    if (isPreviewing) {
-      setIsPreviewing(false);
-      setReplayIndex(0);
-      return;
-    }
-    setReplayIndex((prev) => Math.min(allCandles.length - 1, prev + 1));
-  };
-
-  const handleReset = () => {
-    setIsPlaying(false);
-    setIsPreviewing(true);
-    setReplayIndex(0);
-    eodSquaredRef.current.clear();
-  };
-
-  const handleMarketOrder = async (
-    side: OrderSide,
-    quantity: number,
-    productType: ProductType
-  ) => {
-    if (!currentCandle) return;
-    await executeOrder(side, quantity, currentCandle.close, currentCandle.time, productType);
-  };
-
-  const handlePlaceLimitOrder = (
-    side: OrderSide,
-    quantity: number,
-    targetPrice: number,
-    productType: ProductType
-  ) => {
-    if (!selectedSymbol || quantity <= 0 || targetPrice <= 0) return;
-    setOrderError(null);
-    setPendingOrders((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        symbol: selectedSymbol,
-        productType,
-        side,
-        quantity,
-        targetPrice,
-      },
-    ]);
-  };
-
-  const handleSquareOffPosition = async (position: PaperPosition) => {
-    if (!currentCandle || position.symbol !== selectedSymbol) return;
-    const exitSide: OrderSide = position.direction === "SHORT" ? "BUY" : "SELL";
-    await executeOrder(
-      exitSide,
-      position.quantity,
-      currentCandle.close,
-      currentCandle.time,
-      position.product_type
-    );
-  };
-
-  const handleResetPortfolio = async () => {
-    if (!sessionId) return;
-    setOrderSubmitting(true);
-    setOrderError(null);
-    try {
-      const res = await fetch("/api/paper/reset", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to reset wallet");
-      setCashBalance(Number(data.wallet?.cash_balance ?? 100000));
-      setPositions([]);
-      setOrders([]);
-      setPendingOrders([]);
-      setRealizedPnl(0);
-      eodSquaredRef.current.clear();
-    } catch (err) {
-      setOrderError(err instanceof Error ? err.message : "Failed to reset wallet");
-    } finally {
-      setOrderSubmitting(false);
-    }
-  };
-
+export default function LandingPage() {
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 px-4 py-5 sm:px-6">
-      {/* Top Navigation & Controls */}
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
-            <TrendingUp className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold tracking-tight text-white">Traydelyt</h1>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                NSE Replay • Guest Mode
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              24/7 Historical Indian Stock Market Simulator
-            </p>
-          </div>
-        </div>
+    <div className="min-h-screen overflow-x-clip bg-[#0d0d11] text-[#f4f4f6]">
+      <ScrollProgressBar />
 
-        {/* Selectors */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Stock Selector */}
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5">
-            <CandlestickChart className="h-4 w-4 text-slate-400" />
-            <select
-              aria-label="Select NSE Stock"
-              value={selectedSymbol}
-              onChange={(e) => setSelectedSymbol(e.target.value)}
-              disabled={loadingMeta || stocks.length === 0}
-              className="bg-transparent text-sm font-medium text-slate-100 outline-none"
-            >
-              {stocks.length === 0 ? (
-                <option value="">No stocks seeded</option>
-              ) : (
-                stocks.map((s) => (
-                  <option key={s.symbol} value={s.symbol} className="bg-slate-900">
-                    {s.symbol.replace(".NS", "")} — {s.name}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
+      {/* Minimal Sticky Header */}
+      <header className="sticky top-0 z-40 h-[72px] border-b border-white/[0.08] bg-[#0d0d11]/85 backdrop-blur-md">
+        <div className="mx-auto flex h-full max-w-[1400px] items-center justify-between px-5 sm:px-8">
+          <Link
+            href="/"
+            className="font-display text-[17px] font-bold tracking-[-0.04em] text-[#f4f4f6] transition-opacity hover:opacity-85"
+          >
+            traydelyt<sup className="ml-0.5 text-[9px] font-normal text-[#8d909c]">™</sup>
+          </Link>
+
+          <nav aria-label="Primary navigation" className="hidden items-center gap-8 md:flex">
+            {[
+              ["#overview", "Overview"],
+              ["#capabilities", "Replay Engine"],
+              ["#modes", "Modes"],
+              ["#instruments", "Instruments"],
+            ].map(([href, label]) => (
+              <a
+                key={href}
+                href={href}
+                className="group relative py-1 text-[13px] font-medium text-[#9a9ba5] transition-colors hover:text-[#f4f4f6]"
+              >
+                {label}
+                <span className="bg-gradient-accent absolute bottom-0 left-0 h-px w-0 transition-all duration-300 group-hover:w-full" />
+              </a>
+            ))}
+          </nav>
+
+          <Link
+            href="/trade"
+            className="inline-flex h-10 items-center justify-center rounded-full bg-[#f4f4f6] px-5 text-[13px] font-semibold text-[#0d0d11] transition-transform duration-200 hover:scale-[1.02] hover:bg-white"
+          >
+            Launch terminal
+          </Link>
         </div>
       </header>
 
-      {/* Error / Setup Notice */}
-      {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      {/* Hero Section */}
+      <section
+        id="overview"
+        className="relative overflow-hidden border-b border-white/[0.08] bg-[#0d0d11]"
+      >
+        <PixelField />
+        <div
+          aria-hidden="true"
+          className="bg-editorial-dots pointer-events-none absolute inset-0 opacity-35 [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_80%)]"
+        />
 
-      {!loadingMeta && stocks.length === 0 && !error && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>
-            No NSE data found in Supabase yet. Apply <code>supabase/schema.sql</code> and run{" "}
-            <code>python scripts/seed_nse_data.py</code> to populate historical candles.
-          </span>
-        </div>
-      )}
+        <div className="relative mx-auto max-w-[1400px] px-5 pt-14 pb-20 sm:px-8 sm:pt-20 lg:pt-24 lg:pb-24">
+          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-8">
+            {/* Left Typography Column */}
+            <div className="lg:col-span-7">
+              <p className="animate-hero-line max-w-xs text-[13px] leading-relaxed text-[#8d909c]">
+                24/7 historical NSE market replay &amp; paper trading simulator.
+              </p>
 
-      {/* Main Content Grid: Chart + Paper Trading Overlay */}
-      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="flex flex-col gap-3 lg:col-span-8 xl:col-span-9">
-          {/* Live OHLCV Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-2.5 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-slate-200">
-              <Activity className="h-4 w-4 text-emerald-400" />
-              <span>{selectedSymbol || "—"}</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-slate-400">
-                {timelineRange} •{" "}
-                {timelineRange === "1M"
-                  ? "30-Min (from 1m)"
-                  : timeframe === "1d"
-                    ? "Daily"
-                    : "1-Min Intraday"}
-              </span>
+              <h1 className="font-display mt-8 text-[clamp(2.4rem,5.4vw,4.7rem)] font-bold leading-[1.02] tracking-[-0.04em]">
+                <span className="block overflow-hidden pb-[0.04em]">
+                  <span className="animate-hero-line block text-[#f4f4f6]" style={{ animationDelay: "60ms" }}>
+                    Markets
+                  </span>
+                </span>
+                <span className="block overflow-hidden pb-[0.04em]">
+                  <span className="animate-hero-line block text-[#f4f4f6]" style={{ animationDelay: "150ms" }}>
+                    that replay
+                  </span>
+                </span>
+                <span className="block overflow-hidden pb-[0.06em]">
+                  <span
+                    className="animate-hero-line text-gradient-accent block"
+                    style={{ animationDelay: "240ms" }}
+                  >
+                    on demand.
+                  </span>
+                </span>
+              </h1>
+
+              <p
+                className="animate-hero-line mt-8 max-w-lg text-[15px] leading-relaxed text-[#9a9ba5] sm:text-base"
+                style={{ animationDelay: "340ms" }}
+              >
+                <strong className="font-semibold text-[#f4f4f6]">Traydelyt</strong> simulates real
+                Indian stock market sessions candle by candle with a{" "}
+                <span className="font-mono text-[#f4f4f6]">₹1,00,000</span> guest wallet. Practice
+                CNC delivery and <span className="font-mono text-[#c4ff4d]">4×</span> intraday
+                shorting anytime — zero signup required.
+              </p>
+
+              <div
+                className="animate-hero-line mt-9 flex flex-wrap items-center gap-3"
+                style={{ animationDelay: "430ms" }}
+              >
+                <Link
+                  href="/trade"
+                  className="group inline-flex h-12 items-center gap-2 rounded-full bg-[#f4f4f6] px-6 text-sm font-semibold text-[#0d0d11] transition-all duration-200 hover:bg-white"
+                >
+                  <span>Start paper trading</span>
+                  <ArrowRight
+                    className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </Link>
+                <a
+                  href="#capabilities"
+                  className="inline-flex h-12 items-center rounded-full border border-white/15 bg-transparent px-6 text-sm font-medium text-[#f4f4f6] transition-colors duration-200 hover:border-white/35 hover:bg-white/[0.04]"
+                >
+                  Explore replay engine
+                </a>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 font-mono">
-              <span>
-                <span className="text-slate-500">O </span>
-                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-                  ₹{formatPrice(currentCandle?.open)}
-                </span>
-              </span>
-              <span>
-                <span className="text-slate-500">H </span>
-                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-                  ₹{formatPrice(currentCandle?.high)}
-                </span>
-              </span>
-              <span>
-                <span className="text-slate-500">L </span>
-                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-                  ₹{formatPrice(currentCandle?.low)}
-                </span>
-              </span>
-              <span>
-                <span className="text-slate-500">C </span>
-                <span className={isUp ? "text-emerald-400" : "text-rose-400"}>
-                  ₹{formatPrice(currentCandle?.close)}
-                </span>
-              </span>
-              <span>
-                <span className="text-slate-500">Vol </span>
-                <span className="text-slate-300">
-                  {currentCandle ? currentCandle.volume.toLocaleString("en-IN") : "--"}
-                </span>
-              </span>
+            {/* Right Stacked Fanned Product Deck */}
+            <div className="lg:col-span-5">
+              <HeroDeck />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Editorial Capabilities Band ("What you can test" + rounded showcase frame) */}
+      <section id="capabilities" className="bg-[#0d0d11] pt-24 pb-20 sm:pt-32">
+        <div className="mx-auto max-w-[1400px] px-5 sm:px-8">
+          <div className="grid grid-cols-1 items-end gap-6 lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <Reveal>
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-[#8d909c]">
+                  Capabilities
+                </p>
+              </Reveal>
+              <HeadlineReveal
+                className="font-display mt-4 text-[clamp(2.3rem,5vw,4.5rem)] font-bold leading-[1.02] tracking-[-0.04em] text-[#f4f4f6]"
+                lines={[{ text: "What you" }, { text: "can test" }]}
+              />
+            </div>
+
+            <Reveal delay={160} className="lg:col-span-4 lg:pb-3">
+              <p className="max-w-xs text-sm leading-relaxed text-[#9a9ba5]">
+                Four focused engines in one terminal. Replay price action, manage margin, and review
+                every fill in IST.
+              </p>
+            </Reveal>
+          </div>
+
+          {/* Large Rounded-Top Showcase Panel (matches reference screenshot 2-3) */}
+          <Reveal delay={120} className="mt-14">
+            <div className="bg-editorial-dots overflow-hidden rounded-[28px] border border-white/10 bg-[#101116] p-7 sm:p-12 lg:p-14">
+              <p className="font-mono text-xs text-[#8d909c]">Execute with clarity</p>
+
+              <div className="mt-10 grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
+                <div className="lg:col-span-7">
+                  <HeadlineReveal
+                    as="h3"
+                    className="font-display text-[clamp(2.1rem,4.6vw,4rem)] font-bold leading-[1.02] tracking-[-0.04em] text-[#f4f4f6]"
+                    lines={[{ text: "Market" }, { text: "Replay" }]}
+                  />
+                </div>
+                <div className="flex justify-start lg:col-span-5 lg:justify-end">
+                  <FlowDiagram />
+                </div>
+              </div>
+
+              <div className="mt-12 flex flex-col justify-between gap-8 border-t border-white/[0.08] pt-8 lg:flex-row lg:items-end">
+                <div className="max-w-md space-y-5">
+                  <p className="text-[15px] leading-relaxed text-[#cbd5e1]">
+                    Load valid 1-minute historical NSE days, scrub across the session timeline, or
+                    step bar by bar at your own pace. Every trade plots directly on the TradingView
+                    canvas with live realized and unrealized P&amp;L.
+                  </p>
+                  <Link
+                    href="/trade"
+                    className="group inline-flex items-center gap-2 font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-[#9a9ba5] transition-colors hover:text-[#f4f4f6]"
+                  >
+                    <span>Open replay terminal</span>
+                    <ArrowRight
+                      className="h-3.5 w-3.5 text-[#c4ff4d] transition-transform duration-200 group-hover:translate-x-1"
+                      aria-hidden="true"
+                    />
+                  </Link>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {["1m Candles", "Timeline Scrubber", "1×–10× Speed", "IST Session Clock"].map(
+                    (tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full border border-white/15 bg-white/[0.02] px-4 py-1.5 text-xs font-medium text-[#cbd5e1] transition-colors hover:border-[#c4ff4d]/50 hover:text-[#f4f4f6]"
+                      >
+                        {tag}
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* Step Timeline + Verified Spec Strip (matches reference screenshot 4) */}
+      <section className="bg-[#0d0d11] py-20 sm:py-24">
+        <div className="mx-auto max-w-[1400px] px-5 sm:px-8">
+          {/* Gradient horizontal timeline track */}
+          <div className="relative">
+            <div className="bg-gradient-accent hidden h-[2px] w-full opacity-85 md:block" />
+            <div className="grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-8">
+              {[
+                {
+                  step: "STEP 01",
+                  time: "Pick a date",
+                  title: "Select stock & valid session",
+                  body: "Press ⌘K to switch across seeded NSE symbols and open any historical 1-minute trading day.",
+                },
+                {
+                  step: "STEP 02",
+                  time: "09:15–15:30 IST",
+                  title: "Play, pause, or scrub",
+                  body: "Hit Space to replay at 1×–10× speed, press → to step one candle forward, or drag the scrubber.",
+                },
+                {
+                  step: "STEP 03",
+                  time: "Instant fills",
+                  title: "Trade & review the blotter",
+                  body: "Execute CNC or MIS 4× orders and inspect every entry, exit, margin lock, and win-rate stat.",
+                },
+              ].map((item, idx) => (
+                <Reveal key={item.step} delay={idx * 100} className="relative md:pt-8">
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-[5px] left-0 hidden h-3 w-3 rounded-full bg-[#c4ff4d] shadow-[0_0_12px_rgba(196,255,77,0.6)] md:block"
+                  />
+                  <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#7f818c]">
+                    {item.step}
+                  </p>
+                  <p className="mt-2 font-mono text-2xl font-medium text-[#f4f4f6]">{item.time}</p>
+                  <h3 className="mt-5 text-base font-bold text-[#f4f4f6]">{item.title}</h3>
+                  <p className="mt-2 max-w-xs text-sm leading-relaxed text-[#9a9ba5]">{item.body}</p>
+                </Reveal>
+              ))}
             </div>
           </div>
 
-          {/* Chart */}
-          <main className="relative">
-            {loadingCandles && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-slate-950/60 text-sm text-slate-300 backdrop-blur-[1px]">
-                Loading candles...
-              </div>
-            )}
-            <ChartCanvas
-              candles={visibleCandles}
-              timeframe={timeframe}
-              range={timelineRange}
-              markers={chartMarkers}
-            />
-          </main>
+          {/* 4-Column Verified Platform Metrics (Zero fabricated stats) */}
+          <div className="mt-24 grid grid-cols-2 border-t border-white/[0.08] lg:grid-cols-4">
+            {[
+              { value: "1", suffix: "m", label: "intraday candle\nresolution" },
+              { value: "4", suffix: "×", label: "intraday MIS\nleverage" },
+              { value: "10", suffix: "×", label: "maximum replay\nplayback speed" },
+              { value: "₹1", suffix: "L", label: "virtual guest\nstarting balance" },
+            ].map((stat, idx) => (
+              <Reveal
+                key={stat.label}
+                delay={idx * 80}
+                className={`border-b border-white/[0.08] py-10 lg:border-b-0 ${
+                  idx % 2 === 1 ? "border-l border-white/[0.08] pl-6 sm:pl-10" : "pr-4"
+                } ${idx >= 2 ? "lg:border-l lg:border-white/[0.08] lg:pl-10" : ""}`}
+              >
+                <p className="font-display text-[clamp(2.5rem,4.6vw,4.25rem)] font-bold leading-none tracking-[-0.04em] text-[#f4f4f6]">
+                  {stat.value}
+                  <span className="text-[#c4ff4d]">{stat.suffix}</span>
+                </p>
+                <p className="mt-4 whitespace-pre-line text-xs leading-relaxed text-[#9a9ba5] sm:text-sm">
+                  {stat.label}
+                </p>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </section>
 
-          {/* Timeline Selector Pills + 1D Calendar Picker */}
-          <TimelineBar
-            selectedRange={timelineRange}
-            onSelectRange={setTimelineRange}
-            selectedDate={selectedDate}
-            availableDates={tradingDates}
-            onSelectDate={setSelectedDate}
-            disabled={loadingMeta || stocks.length === 0}
+      {/* Three Ways to Practice (Hover-Reveal Cards matching screenshot 5) */}
+      <section id="modes" className="bg-[#0d0d11] py-20 sm:py-28">
+        <div className="mx-auto max-w-[1400px] px-5 sm:px-8">
+          <Reveal>
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-[#8d909c]">
+              Order Modes
+            </p>
+          </Reveal>
+          <HeadlineReveal
+            className="font-display mt-4 text-[clamp(2.1rem,4.6vw,4.25rem)] font-bold leading-[1.03] tracking-[-0.04em] text-[#f4f4f6]"
+            lines={[{ text: "Three ways to" }, { text: "practice trades" }]}
           />
 
-          {/* Replay Controls (1D only) */}
-          {is1D && (
-            <ReplayControls
-              isPlaying={isPlaying}
-              isPreviewing={isPreviewing}
-              speed={speed}
-              currentIndex={replayIndex}
-              totalCandles={allCandles.length}
-              currentTimestamp={currentCandle?.time}
-              disabled={loadingCandles || allCandles.length === 0}
-              onTogglePlay={handleTogglePlay}
-              onStepForward={handleStepForward}
-              onReset={handleReset}
-              onChangeSpeed={setSpeed}
-            />
-          )}
-        </div>
+          <div className="mt-12 grid grid-cols-1 gap-5 lg:grid-cols-3">
+            {TRADING_MODES.map((mode, idx) => (
+              <Reveal key={mode.titleLines.join(" ")} delay={idx * 100}>
+                <div className="bg-editorial-dots group relative flex min-h-[340px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-[#101116] p-7 transition-all duration-300 hover:border-[#c4ff4d]/40 hover:bg-[#13141b] sm:min-h-[380px] sm:p-8">
+                  <div className="font-mono text-[11px] text-[#7f818c]">0{idx + 1}</div>
 
-        {/* Phase 2: Order Panel */}
-        <div className="lg:col-span-4 xl:col-span-3">
-          <OrderPanel
-            symbol={selectedSymbol}
-            currentCandle={currentCandle}
-            isReplayActive={isReplayActive}
-            cashBalance={cashBalance}
-            realizedPnl={realizedPnl}
-            positions={positions}
-            orders={orders}
-            pendingOrders={pendingOrders}
-            submitting={orderSubmitting}
-            error={orderError}
-            onMarketOrder={handleMarketOrder}
-            onPlaceLimitOrder={handlePlaceLimitOrder}
-            onSquareOffPosition={handleSquareOffPosition}
-            onCancelPendingOrder={(id) =>
-              setPendingOrders((prev) => prev.filter((p) => p.id !== id))
-            }
-            onResetPortfolio={handleResetPortfolio}
+                  <div className="mt-auto">
+                    <h3 className="font-display text-[clamp(1.65rem,2.4vw,2.25rem)] font-bold leading-[1.05] tracking-[-0.03em] text-[#f4f4f6]">
+                      {mode.titleLines.map((line) => (
+                        <span key={line} className="block">
+                          {line}
+                        </span>
+                      ))}
+                    </h3>
+
+                    <div className="mt-5 flex flex-wrap gap-2">
+                      {mode.pills.map((pill) => (
+                        <span
+                          key={pill}
+                          className="rounded-full border border-white/15 px-3 py-1 text-[11px] font-medium text-[#9a9ba5] transition-colors duration-200 group-hover:border-white/30 group-hover:text-[#f4f4f6]"
+                        >
+                          {pill}
+                        </span>
+                      ))}
+                    </div>
+
+                    {/* Hover-reveal detail */}
+                    <div className="mt-5 grid transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+                      <p className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] text-[#9a9ba5] transition-opacity duration-200 group-hover:hidden">
+                        <ArrowRight className="h-3.5 w-3.5 text-[#c4ff4d]" aria-hidden="true" />
+                        Hover for detail
+                      </p>
+                      <p className="hidden text-xs leading-relaxed text-[#cbd5e1] group-hover:block">
+                        {mode.detail}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Seeded NSE Instruments */}
+      <section
+        id="instruments"
+        className="border-t border-white/[0.08] bg-[#0d0d11] py-20 sm:py-24"
+      >
+        <div className="mx-auto max-w-[1400px] px-5 sm:px-8">
+          <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+            <div>
+              <Reveal>
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-[#8d909c]">
+                  Watchlist
+                </p>
+              </Reveal>
+              <HeadlineReveal
+                className="font-display mt-3 text-[clamp(1.8rem,3.6vw,3rem)] font-bold leading-[1.06] tracking-[-0.03em] text-[#f4f4f6]"
+                lines={[{ text: "Seeded NSE symbols" }]}
+              />
+            </div>
+
+            <Link
+              href="/trade"
+              className="group inline-flex items-center gap-2 font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-[#9a9ba5] transition-colors hover:text-[#f4f4f6]"
+            >
+              <span>Open symbol picker</span>
+              <ArrowRight
+                className="h-3.5 w-3.5 text-[#c4ff4d] transition-transform group-hover:translate-x-1"
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
+
+          <Reveal delay={100} className="mt-10 flex flex-wrap gap-2.5">
+            {SAMPLE_INSTRUMENTS.map((sym) => (
+              <Link
+                key={sym}
+                href="/trade"
+                className="rounded-full border border-white/12 bg-[#111218] px-4 py-2 font-mono text-xs font-medium text-[#cbd5e1] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#c4ff4d]/50 hover:text-[#c4ff4d]"
+              >
+                {sym}
+              </Link>
+            ))}
+          </Reveal>
+        </div>
+      </section>
+
+      {/* Final Editorial CTA */}
+      <section className="border-t border-white/[0.08] bg-[#0d0d11] py-24 sm:py-32">
+        <div className="mx-auto max-w-[1400px] px-5 text-center sm:px-8">
+          <HeadlineReveal
+            className="font-display mx-auto max-w-4xl text-[clamp(2.1rem,5vw,4.5rem)] font-bold leading-[1.03] tracking-[-0.04em]"
+            lines={[
+              { text: "Ready to replay", className: "text-[#f4f4f6]" },
+              { text: "your next setup?", className: "text-gradient-accent" },
+            ]}
           />
+          <Reveal delay={160}>
+            <p className="mx-auto mt-6 max-w-md text-sm leading-relaxed text-[#9a9ba5]">
+              Launch immediately as a guest with ₹1,00,000 in virtual capital. No account or broker
+              KYC required.
+            </p>
+            <Link
+              href="/trade"
+              className="group mt-9 inline-flex h-12 items-center gap-2 rounded-full bg-[#f4f4f6] px-7 text-sm font-semibold text-[#0d0d11] transition-all duration-200 hover:scale-[1.02] hover:bg-white"
+            >
+              <span>Launch traydelyt terminal</span>
+              <ArrowRight
+                className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5"
+                aria-hidden="true"
+              />
+            </Link>
+          </Reveal>
         </div>
-      </div>
+      </section>
 
-      {/* Disclaimer & Attribution Footer */}
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-500">
-        <p>
-          Disclaimer: All market data is historical/simulated for educational purposes only and is
-          not investment advice.
-        </p>
-        <p>
-          Charts powered by{" "}
-          <a
-            href="https://www.tradingview.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-slate-400 underline hover:text-slate-200"
-          >
-            TradingView Lightweight Charts
-          </a>
-        </p>
+      {/* Footer */}
+      <footer className="border-t border-white/[0.08] bg-[#0a0a0e] py-10">
+        <div className="mx-auto flex max-w-[1400px] flex-col items-start justify-between gap-6 px-5 text-xs text-[#7f818c] sm:flex-row sm:items-center sm:px-8">
+          <div className="space-y-1.5">
+            <p className="font-display text-sm font-bold tracking-tight text-[#f4f4f6]">
+              traydelyt<sup className="ml-0.5 text-[8px] font-normal text-[#7f818c]">™</sup>
+            </p>
+            <p>
+              Disclaimer: All market data is historical/simulated for educational purposes only and
+              is not investment advice.
+            </p>
+          </div>
+          <p>
+            Charts powered by{" "}
+            <a
+              href="https://www.tradingview.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#cbd5e1] underline underline-offset-2 transition-colors hover:text-[#c4ff4d]"
+            >
+              TradingView Lightweight Charts
+            </a>
+          </p>
+        </div>
       </footer>
     </div>
   );

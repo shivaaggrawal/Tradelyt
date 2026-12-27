@@ -7,6 +7,7 @@ interface DateCalendarPickerProps {
   selectedDate: string; // YYYY-MM-DD
   availableDates: string[]; // sorted descending or arbitrary YYYY-MM-DD
   disabled?: boolean;
+  placement?: "top" | "bottom";
   onSelectDate: (date: string) => void;
 }
 
@@ -30,7 +31,7 @@ function parseYmd(ymd: string): { year: number; month: number; day: number } | n
   if (!match) return null;
   return {
     year: Number(match[1]),
-    month: Number(match[2]) - 1, // 0-indexed
+    month: Number(match[2]) - 1,
     day: Number(match[3]),
   };
 }
@@ -51,6 +52,7 @@ export default function DateCalendarPicker({
   selectedDate,
   availableDates,
   disabled = false,
+  placement = "top",
   onSelectDate,
 }: DateCalendarPickerProps) {
   const [open, setOpen] = useState(false);
@@ -65,6 +67,16 @@ export default function DateCalendarPicker({
   const latestDate = sortedAsc.length > 0 ? sortedAsc[sortedAsc.length - 1] : "";
   const earliestDate = sortedAsc.length > 0 ? sortedAsc[0] : "";
 
+  const currentDateIndex = useMemo(
+    () => sortedAsc.indexOf(selectedDate),
+    [sortedAsc, selectedDate]
+  );
+  const prevAvailableDate = currentDateIndex > 0 ? sortedAsc[currentDateIndex - 1] : null;
+  const nextAvailableDate =
+    currentDateIndex >= 0 && currentDateIndex < sortedAsc.length - 1
+      ? sortedAsc[currentDateIndex + 1]
+      : null;
+
   const [viewYearMonth, setViewYearMonth] = useState<{ year: number; month: number }>(() => {
     const parsed = parseYmd(selectedDate) ?? parseYmd(latestDate);
     if (parsed) return { year: parsed.year, month: parsed.month };
@@ -72,7 +84,6 @@ export default function DateCalendarPicker({
     return { year: now.getUTCFullYear(), month: now.getUTCMonth() };
   });
 
-  // Sync displayed month whenever the popover opens
   const handleToggle = () => {
     if (disabled) return;
     setOpen((prev) => {
@@ -87,7 +98,6 @@ export default function DateCalendarPicker({
     });
   };
 
-  // Close on outside click or Escape key
   useEffect(() => {
     if (!open) return;
 
@@ -164,38 +174,63 @@ export default function DateCalendarPicker({
   };
 
   return (
-    <div ref={wrapperRef} className="relative">
-      <button
-        type="button"
-        onClick={handleToggle}
-        disabled={disabled || availableDates.length === 0}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label="Choose trading date from calendar"
-        className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-950 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        <Calendar className="h-3.5 w-3.5 text-emerald-400" />
-        <span>{selectedDate ? formatButtonDate(selectedDate) : "No dates"}</span>
-      </button>
+    <div ref={wrapperRef} className="relative inline-flex items-center">
+      <div className="inline-flex items-center overflow-hidden rounded-lg border border-border-default bg-inset">
+        <button
+          type="button"
+          onClick={() => prevAvailableDate && onSelectDate(prevAvailableDate)}
+          disabled={disabled || !prevAvailableDate}
+          aria-label="Previous trading day"
+          title="Previous trading day"
+          className="flex h-8 w-7 cursor-pointer items-center justify-center border-r border-border-subtle text-text-muted transition-colors hover:bg-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggle}
+          disabled={disabled || availableDates.length === 0}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label="Choose trading date from calendar"
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 font-mono text-xs font-medium text-text-primary transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Calendar className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+          <span>{selectedDate ? formatButtonDate(selectedDate) : "No dates"}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => nextAvailableDate && onSelectDate(nextAvailableDate)}
+          disabled={disabled || !nextAvailableDate}
+          aria-label="Next trading day"
+          title="Next trading day"
+          className="flex h-8 w-7 cursor-pointer items-center justify-center border-l border-border-subtle text-text-muted transition-colors hover:bg-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
 
       {open && (
         <div
           role="dialog"
           aria-label="Trading date calendar"
-          className="absolute right-0 bottom-full z-40 mb-2 w-[280px] rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl shadow-black/60"
+          className={`absolute right-0 z-50 w-[288px] rounded-xl border border-border-default bg-elevated p-3 shadow-[0_20px_50px_rgba(0,0,0,0.7)] ${
+            placement === "top" ? "bottom-full mb-2" : "top-full mt-2"
+          }`}
         >
-          {/* Month Header */}
           <div className="mb-2.5 flex items-center justify-between">
             <button
               type="button"
               onClick={goPrevMonth}
               disabled={!canGoPrev}
               aria-label="Previous month"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-border-default bg-surface text-text-secondary transition-colors hover:border-border-strong hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-30"
             >
-              <ChevronLeft className="h-4 w-4" />
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
-            <span className="text-xs font-semibold tracking-wide text-slate-100">
+            <span className="text-xs font-semibold tracking-wide text-text-primary">
               {monthHeading}
             </span>
             <button
@@ -203,22 +238,20 @@ export default function DateCalendarPicker({
               onClick={goNextMonth}
               disabled={!canGoNext}
               aria-label="Next month"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-border-default bg-surface text-text-secondary transition-colors hover:border-border-strong hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-30"
             >
-              <ChevronRight className="h-4 w-4" />
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
-          {/* Weekday Labels */}
           <div className="mb-1 grid grid-cols-7 gap-1 text-center">
             {WEEKDAYS.map((wd) => (
-              <span key={wd} className="text-[10px] font-medium text-slate-500">
+              <span key={wd} className="text-[11px] font-medium text-text-muted">
                 {wd}
               </span>
             ))}
           </div>
 
-          {/* Day Grid */}
           <div className="grid grid-cols-7 gap-1">
             {cells.map((cell, idx) => {
               if (!cell) {
@@ -235,26 +268,25 @@ export default function DateCalendarPicker({
                   disabled={!isAvailable}
                   onClick={() => handlePickDate(cell.ymd)}
                   title={isAvailable ? cell.ymd : `${cell.ymd} (no 1m data)`}
-                  className={`relative flex h-8 items-center justify-center rounded-lg text-xs transition ${
+                  className={`relative flex h-8 cursor-pointer items-center justify-center rounded-lg font-mono text-xs transition-colors ${
                     isSelected
-                      ? "bg-emerald-500 font-bold text-slate-950 shadow-sm"
+                      ? "bg-brand font-bold text-canvas"
                       : isAvailable
-                        ? "bg-slate-800/70 font-medium text-slate-100 hover:bg-emerald-500/20 hover:text-emerald-300"
-                        : "cursor-not-allowed text-slate-600/70"
+                        ? "bg-surface font-medium text-text-primary hover:bg-brand/15 hover:text-brand"
+                        : "cursor-not-allowed text-text-disabled"
                   }`}
                 >
                   {cell.day}
                   {isLatest && !isSelected && (
-                    <span className="absolute bottom-1 h-1 w-1 rounded-full bg-emerald-400" />
+                    <span className="absolute bottom-1 h-1 w-1 rounded-full bg-brand" />
                   )}
                 </button>
               );
             })}
           </div>
 
-          {/* Footer Quick Actions */}
-          <div className="mt-2.5 flex items-center justify-between border-t border-slate-800 pt-2 text-[11px]">
-            <span className="text-slate-500">
+          <div className="mt-2.5 flex items-center justify-between border-t border-border-subtle pt-2 text-[11px]">
+            <span className="text-text-muted">
               {availableDates.length} trading {availableDates.length === 1 ? "day" : "days"}
             </span>
             {latestDate && (
@@ -262,7 +294,7 @@ export default function DateCalendarPicker({
                 type="button"
                 onClick={() => handlePickDate(latestDate)}
                 disabled={selectedDate === latestDate}
-                className="font-semibold text-emerald-400 transition hover:text-emerald-300 disabled:cursor-default disabled:opacity-40"
+                className="cursor-pointer font-semibold text-brand transition-colors hover:text-brand-hover disabled:cursor-default disabled:opacity-40"
               >
                 Latest ({formatButtonDate(latestDate)})
               </button>
