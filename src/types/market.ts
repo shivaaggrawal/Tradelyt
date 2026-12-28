@@ -58,13 +58,15 @@ export interface TradeMarker {
 
 export interface PaperWallet {
   id: string;
-  session_id: string;
+  user_id?: string | null;
+  session_id?: string | null;
   cash_balance: number;
   updated_at: string;
 }
 
 export interface PaperPosition {
-  session_id: string;
+  user_id?: string | null;
+  session_id?: string | null;
   symbol: string;
   product_type: ProductType;
   direction: PositionDirection;
@@ -75,7 +77,8 @@ export interface PaperPosition {
 
 export interface PaperOrder {
   id: number;
-  session_id: string;
+  user_id?: string | null;
+  session_id?: string | null;
   symbol: string;
   trading_date: string;
   product_type: ProductType;

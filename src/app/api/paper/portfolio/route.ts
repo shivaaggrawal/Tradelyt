@@ -1,16 +1,17 @@
-import { NextRequest, NextResponse } from "next/server";
-import { loadPortfolio } from "@/lib/paperPortfolio";
+import { NextResponse } from "next/server";
+import { getAuthenticatedUser, loadPortfolio } from "@/lib/paperPortfolio";
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
-    const { searchParams } = new URL(request.url);
-    const sessionId = searchParams.get("sessionId")?.trim();
-
-    if (!sessionId) {
-      return NextResponse.json({ error: "Missing 'sessionId' query parameter." }, { status: 400 });
+    const user = await getAuthenticatedUser();
+    if (!user) {
+      return NextResponse.json(
+        { error: "Authentication required. Guest mode runs locally in your browser." },
+        { status: 401 }
+      );
     }
 
-    const portfolio = await loadPortfolio(sessionId);
+    const portfolio = await loadPortfolio(user.id);
     return NextResponse.json(portfolio);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load portfolio";

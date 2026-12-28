@@ -10,11 +10,17 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import AuthHeaderControls from "@/components/AuthHeaderControls";
 import BottomBlotter from "@/components/BottomBlotter";
 import OrderPanel from "@/components/OrderPanel";
 import ReplayControls, { type ReplaySpeed } from "@/components/ReplayControls";
 import TimelineBar from "@/components/TimelineBar";
-import { getOrCreateGuestSessionId } from "@/lib/guestSession";
+import {
+  executeGuestOrder,
+  loadGuestPortfolio,
+  type GuestPortfolioState,
+} from "@/lib/guestPortfolio";
+import { createClient as createBrowserSupabaseClient } from "@/lib/supabase/client";
 import {
   TIMELINE_TIMEFRAME_MAP,
   type Candle,
@@ -84,8 +90,10 @@ export default function TradeTerminalPage() {
   );
   const symbolDatesCacheRef = useRef<Map<string, string[]>>(new Map());
 
-  // Paper Trading state
-  const [sessionId, setSessionId] = useState<string>("");
+  // Paper Trading state (Supabase when signed in, localStorage when Guest)
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const guestStateRef = useRef<GuestPortfolioState | null>(null);
   const [cashBalance, setCashBalance] = useState<number>(100000);
   const [realizedPnl, setRealizedPnl] = useState<number>(0);
   const [positions, setPositions] = useState<PaperPosition[]>([]);
@@ -96,28 +104,71 @@ export default function TradeTerminalPage() {
 
   const eodSquaredRef = useRef<Set<string>>(new Set());
 
-  // Initialize Guest Session & load portfolio
+  // Resolve auth state and load either Supabase portfolio or client-only localStorage guest portfolio
   useEffect(() => {
-    const sid = getOrCreateGuestSessionId();
-    if (!sid) return;
-
+    const supabase = createBrowserSupabaseClient();
     let active = true;
-    fetch(`/api/paper/portfolio?sessionId=${encodeURIComponent(sid)}`)
-      .then((res) => res.json())
-      .then((data) => {
+
+    const applyGuestPortfolio = () => {
+      const guest = loadGuestPortfolio();
+      guestStateRef.current = guest;
+      setIsAuthenticated(false);
+      setCashBalance(guest.cashBalance);
+      setPositions(guest.positions);
+      setOrders(guest.orders);
+      setRealizedPnl(guest.totalRealizedPnl);
+      setAuthReady(true);
+    };
+
+    const loadAuthenticatedPortfolio = async () => {
+      try {
+        const res = await fetch("/api/paper/portfolio");
+        if (!res.ok) {
+          if (active) applyGuestPortfolio();
+          return;
+        }
+        const data = await res.json();
         if (!active) return;
-        setSessionId(sid);
+        setIsAuthenticated(true);
+        guestStateRef.current = null;
         if (data.wallet) setCashBalance(Number(data.wallet.cash_balance));
         if (Array.isArray(data.positions)) setPositions(data.positions);
         if (Array.isArray(data.orders)) setOrders(data.orders);
         if (typeof data.totalRealizedPnl === "number") setRealizedPnl(data.totalRealizedPnl);
+        setAuthReady(true);
+      } catch {
+        if (active) applyGuestPortfolio();
+      }
+    };
+
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (!active) return;
+        if (data.user) {
+          void loadAuthenticatedPortfolio();
+        } else {
+          applyGuestPortfolio();
+        }
       })
       .catch(() => {
-        if (active) setSessionId(sid);
+        if (active) applyGuestPortfolio();
       });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      if (session?.user) {
+        void loadAuthenticatedPortfolio();
+      } else {
+        applyGuestPortfolio();
+      }
+    });
 
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, []);
 
@@ -139,8 +190,14 @@ export default function TradeTerminalPage() {
         setTradingDates(loadedDates);
 
         if (loadedStocks.length > 0) {
+          const requestedSymbol =
+            typeof window !== "undefined"
+              ? new URLSearchParams(window.location.search).get("symbol")?.trim()
+              : null;
           const defaultStock =
-            loadedStocks.find((s) => s.symbol === "RELIANCE.NS") ?? loadedStocks[0];
+            (requestedSymbol && loadedStocks.find((s) => s.symbol === requestedSymbol)) ||
+            loadedStocks.find((s) => s.symbol === "RELIANCE.NS") ||
+            loadedStocks[0];
           setSelectedSymbol(defaultStock.symbol);
         }
         if (loadedDates.length > 0) {
@@ -334,15 +391,42 @@ export default function TradeTerminalPage() {
       candleTimestamp: number,
       productType: ProductType = "DELIVERY"
     ) => {
-      if (!sessionId || !selectedSymbol || !selectedDate) return;
+      if (!authReady || !selectedSymbol || !selectedDate) return;
       setOrderSubmitting(true);
       setOrderError(null);
+
+      // Client-only Guest Mode (localStorage — zero DB writes)
+      if (!isAuthenticated) {
+        const currentGuest = guestStateRef.current ?? loadGuestPortfolio();
+        const result = executeGuestOrder(currentGuest, {
+          symbol: selectedSymbol,
+          tradingDate: selectedDate,
+          productType,
+          side,
+          quantity,
+          price,
+          candleTimestamp,
+        });
+
+        if (result.error) {
+          setOrderError(result.error);
+        } else {
+          guestStateRef.current = result.portfolio;
+          setCashBalance(result.portfolio.cashBalance);
+          setPositions(result.portfolio.positions);
+          setOrders(result.portfolio.orders);
+          setRealizedPnl(result.portfolio.totalRealizedPnl);
+        }
+        setOrderSubmitting(false);
+        return;
+      }
+
+      // Authenticated Mode (Supabase Postgres via server API)
       try {
         const res = await fetch("/api/paper/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sessionId,
             symbol: selectedSymbol,
             tradingDate: selectedDate,
             productType,
@@ -370,7 +454,7 @@ export default function TradeTerminalPage() {
         setOrderSubmitting(false);
       }
     },
-    [sessionId, selectedSymbol, selectedDate]
+    [authReady, isAuthenticated, selectedSymbol, selectedDate]
   );
 
   // Trigger pending Limit / Stop-Loss orders when candle range hits targetPrice
@@ -608,30 +692,6 @@ export default function TradeTerminalPage() {
     );
   };
 
-  const handleResetPortfolio = async () => {
-    if (!sessionId) return;
-    setOrderSubmitting(true);
-    setOrderError(null);
-    try {
-      const res = await fetch("/api/paper/reset", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to reset wallet");
-      setCashBalance(Number(data.wallet?.cash_balance ?? 100000));
-      setPositions([]);
-      setOrders([]);
-      setPendingOrders([]);
-      setRealizedPnl(0);
-      eodSquaredRef.current.clear();
-    } catch (err) {
-      setOrderError(err instanceof Error ? err.message : "Failed to reset wallet");
-    } finally {
-      setOrderSubmitting(false);
-    }
-  };
 
   return (
     <div className="flex min-h-dvh flex-col bg-canvas text-text-primary lg:h-dvh lg:overflow-hidden">
@@ -713,9 +773,9 @@ export default function TradeTerminalPage() {
             </span>
           </div>
 
-          <span className="hidden rounded-full border border-brand/30 bg-brand/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-brand xl:inline-flex">
-            Guest Simulator
-          </span>
+          <AuthHeaderControls
+            guestBadgeLabel={`Guest (₹${formatInrCompact(cashBalance)})`}
+          />
         </div>
       </header>
 
@@ -858,7 +918,6 @@ export default function TradeTerminalPage() {
             error={orderError}
             onMarketOrder={handleMarketOrder}
             onPlaceLimitOrder={handlePlaceLimitOrder}
-            onResetPortfolio={handleResetPortfolio}
           />
         </div>
       </div>
@@ -942,7 +1001,6 @@ export default function TradeTerminalPage() {
                 error={orderError}
                 onMarketOrder={handleMarketOrder}
                 onPlaceLimitOrder={handlePlaceLimitOrder}
-                onResetPortfolio={handleResetPortfolio}
               />
             </div>
           </div>

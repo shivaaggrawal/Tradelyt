@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
+import AuthHeaderControls from "@/components/AuthHeaderControls";
 import FlowDiagram from "@/components/landing/FlowDiagram";
 import HeroDeck from "@/components/landing/HeroDeck";
 import {
@@ -82,12 +83,15 @@ export default function LandingPage() {
             ))}
           </nav>
 
-          <Link
-            href="/trade"
-            className="inline-flex h-10 items-center justify-center rounded-full bg-[#f4f4f6] px-5 text-[13px] font-semibold text-[#0d0d11] transition-transform duration-200 hover:scale-[1.02] hover:bg-white"
-          >
-            Launch terminal
-          </Link>
+          <div className="flex items-center gap-2.5">
+            <AuthHeaderControls />
+            <Link
+              href="/trade"
+              className="hidden h-8 items-center justify-center rounded-full bg-brand px-4 text-xs font-semibold text-canvas transition-transform duration-200 hover:scale-[1.02] hover:bg-brand-hover sm:inline-flex"
+            >
+              Terminal
+            </Link>
+          </div>
         </div>
       </header>
 

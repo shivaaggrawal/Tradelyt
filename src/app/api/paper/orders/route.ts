@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { computeIntradayExecution, getLeverage, round2 } from "@/lib/margin";
-import { ensureWallet, loadPortfolio } from "@/lib/paperPortfolio";
+import { ensureWallet, getAuthenticatedUser, loadPortfolio } from "@/lib/paperPortfolio";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type { OrderAction, OrderSide, PositionDirection, ProductType } from "@/types/market";
 
 interface OrderRequestBody {
-  sessionId?: string;
   symbol?: string;
   tradingDate?: string;
   productType?: ProductType;
@@ -17,19 +16,27 @@ interface OrderRequestBody {
 
 export async function POST(request: NextRequest) {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) {
+      return NextResponse.json(
+        { error: "Authentication required to execute server-persisted orders." },
+        { status: 401 }
+      );
+    }
+
+    const userId = user.id;
     const body = (await request.json()) as OrderRequestBody;
-    const sessionId = body.sessionId?.trim();
     const symbol = body.symbol?.trim();
     const tradingDate = body.tradingDate?.trim();
     const productType: ProductType = body.productType ?? "DELIVERY";
     const side = body.side;
     const quantity = Number(body.quantity);
-    const price = Number(body.price);
-    const candleTimestamp = Number(body.candleTimestamp);
+    const requestedPrice = Number(body.price);
+    const candleTimestamp = Math.trunc(Number(body.candleTimestamp));
 
-    if (!sessionId || !symbol || !tradingDate) {
+    if (!symbol || !tradingDate) {
       return NextResponse.json(
-        { error: "Missing required fields: sessionId, symbol, tradingDate." },
+        { error: "Missing required fields: symbol, tradingDate." },
         { status: 400 }
       );
     }
@@ -42,7 +49,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (side !== "BUY" && side !== "SELL") {
-      return NextResponse.json({ error: "Invalid 'side'. Expected 'BUY' or 'SELL'." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid 'side'. Expected 'BUY' or 'SELL'." },
+        { status: 400 }
+      );
     }
 
     if (!Number.isInteger(quantity) || quantity <= 0) {
@@ -52,7 +62,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(candleTimestamp)) {
+    if (!Number.isFinite(requestedPrice) || requestedPrice <= 0 || !Number.isFinite(candleTimestamp)) {
       return NextResponse.json(
         { error: "Invalid price or candleTimestamp." },
         { status: 400 }
@@ -60,24 +70,86 @@ export async function POST(request: NextRequest) {
     }
 
     const admin = getSupabaseAdmin();
-    const wallet = await ensureWallet(sessionId);
+
+    // Server-side price validation against actual candle data in Supabase
+    const { data: candle, error: candleErr } = await admin
+      .from("candles")
+      .select("low, high, close")
+      .eq("symbol", symbol)
+      .eq("timeframe", "1m")
+      .eq("timestamp", candleTimestamp)
+      .maybeSingle();
+
+    if (candleErr) {
+      return NextResponse.json(
+        { error: `Failed to validate market price: ${candleErr.message}` },
+        { status: 500 }
+      );
+    }
+
+    if (!candle) {
+      return NextResponse.json(
+        { error: `Candle not found for ${symbol} at timestamp ${candleTimestamp}.` },
+        { status: 400 }
+      );
+    }
+
+    const candleLow = Number(candle.low);
+    const candleHigh = Number(candle.high);
+    // Allow slight floating-point tolerance (0.05) for simulated limit/SL fills inside the candle range
+    if (requestedPrice < candleLow - 0.05 || requestedPrice > candleHigh + 0.05) {
+      return NextResponse.json(
+        {
+          error: `Execution price ₹${requestedPrice.toFixed(2)} is outside the valid candle range (₹${candleLow.toFixed(2)} – ₹${candleHigh.toFixed(2)}).`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const price = round2(requestedPrice);
+    const wallet = await ensureWallet(userId);
 
     const { data: existingPos, error: posErr } = await admin
       .from("paper_positions")
-      .select("session_id, symbol, product_type, direction, quantity, avg_price, margin_used")
-      .eq("session_id", sessionId)
+      .select("id, user_id, symbol, product_type, direction, quantity, avg_price, margin_used")
+      .eq("user_id", userId)
       .eq("symbol", symbol)
       .eq("product_type", productType)
       .maybeSingle();
 
     if (posErr) {
-      return NextResponse.json({ error: `Failed to check position: ${posErr.message}` }, { status: 500 });
+      return NextResponse.json(
+        { error: `Failed to check position: ${posErr.message}` },
+        { status: 500 }
+      );
     }
 
     let nextCash = wallet.cash_balance;
     let realizedPnl = 0;
     let orderAction: OrderAction = side;
     const leverage = getLeverage(productType);
+
+    const upsertUserPosition = async (pos: {
+      direction: PositionDirection;
+      quantity: number;
+      avg_price: number;
+      margin_used: number;
+    }) => {
+      if (existingPos) {
+        const { error: updErr } = await admin
+          .from("paper_positions")
+          .update(pos)
+          .eq("id", existingPos.id);
+        return updErr;
+      }
+      const { error: insErr } = await admin.from("paper_positions").insert({
+        user_id: userId,
+        symbol,
+        product_type: productType,
+        ...pos,
+      });
+      return insErr;
+    };
 
     if (productType === "INTRADAY") {
       const exec = computeIntradayExecution({
@@ -104,36 +176,24 @@ export async function POST(request: NextRequest) {
       orderAction = exec.orderAction;
 
       if (!exec.nextPosition) {
-        const { error: delErr } = await admin
-          .from("paper_positions")
-          .delete()
-          .eq("session_id", sessionId)
-          .eq("symbol", symbol)
-          .eq("product_type", "INTRADAY");
+        if (existingPos) {
+          const { error: delErr } = await admin
+            .from("paper_positions")
+            .delete()
+            .eq("id", existingPos.id);
 
-        if (delErr) {
-          return NextResponse.json(
-            { error: `Failed to close intraday position: ${delErr.message}` },
-            { status: 500 }
-          );
+          if (delErr) {
+            return NextResponse.json(
+              { error: `Failed to close intraday position: ${delErr.message}` },
+              { status: 500 }
+            );
+          }
         }
       } else {
-        const { error: upsertPosErr } = await admin.from("paper_positions").upsert(
-          {
-            session_id: sessionId,
-            symbol,
-            product_type: "INTRADAY",
-            direction: exec.nextPosition.direction,
-            quantity: exec.nextPosition.quantity,
-            avg_price: exec.nextPosition.avg_price,
-            margin_used: exec.nextPosition.margin_used,
-          },
-          { onConflict: "session_id,symbol,product_type" }
-        );
-
-        if (upsertPosErr) {
+        const saveErr = await upsertUserPosition(exec.nextPosition);
+        if (saveErr) {
           return NextResponse.json(
-            { error: `Failed to update intraday position: ${upsertPosErr.message}` },
+            { error: `Failed to update intraday position: ${saveErr.message}` },
             { status: 500 }
           );
         }
@@ -158,22 +218,16 @@ export async function POST(request: NextRequest) {
         const newQty = prevQty + quantity;
         const newAvg = round2((prevQty * prevAvg + orderValue) / newQty);
 
-        const { error: upsertPosErr } = await admin.from("paper_positions").upsert(
-          {
-            session_id: sessionId,
-            symbol,
-            product_type: "DELIVERY",
-            direction: "LONG",
-            quantity: newQty,
-            avg_price: newAvg,
-            margin_used: 0,
-          },
-          { onConflict: "session_id,symbol,product_type" }
-        );
+        const saveErr = await upsertUserPosition({
+          direction: "LONG",
+          quantity: newQty,
+          avg_price: newAvg,
+          margin_used: 0,
+        });
 
-        if (upsertPosErr) {
+        if (saveErr) {
           return NextResponse.json(
-            { error: `Failed to update position: ${upsertPosErr.message}` },
+            { error: `Failed to update position: ${saveErr.message}` },
             { status: 500 }
           );
         }
@@ -194,13 +248,11 @@ export async function POST(request: NextRequest) {
         realizedPnl = round2((price - heldAvg) * quantity);
         const remainingQty = heldQty - quantity;
 
-        if (remainingQty === 0) {
+        if (remainingQty === 0 && existingPos) {
           const { error: delErr } = await admin
             .from("paper_positions")
             .delete()
-            .eq("session_id", sessionId)
-            .eq("symbol", symbol)
-            .eq("product_type", "DELIVERY");
+            .eq("id", existingPos.id);
 
           if (delErr) {
             return NextResponse.json(
@@ -208,13 +260,11 @@ export async function POST(request: NextRequest) {
               { status: 500 }
             );
           }
-        } else {
+        } else if (existingPos) {
           const { error: updErr } = await admin
             .from("paper_positions")
             .update({ quantity: remainingQty })
-            .eq("session_id", sessionId)
-            .eq("symbol", symbol)
-            .eq("product_type", "DELIVERY");
+            .eq("id", existingPos.id);
 
           if (updErr) {
             return NextResponse.json(
@@ -229,7 +279,7 @@ export async function POST(request: NextRequest) {
     const { error: walletErr } = await admin
       .from("paper_wallets")
       .update({ cash_balance: nextCash, updated_at: new Date().toISOString() })
-      .eq("session_id", sessionId);
+      .eq("user_id", userId);
 
     if (walletErr) {
       return NextResponse.json(
@@ -239,7 +289,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { error: orderErr } = await admin.from("paper_orders").insert({
-      session_id: sessionId,
+      user_id: userId,
       symbol,
       trading_date: tradingDate,
       product_type: productType,
@@ -247,9 +297,9 @@ export async function POST(request: NextRequest) {
       order_action: orderAction,
       leverage,
       quantity,
-      price: round2(price),
+      price,
       realized_pnl: realizedPnl,
-      candle_timestamp: Math.trunc(candleTimestamp),
+      candle_timestamp: candleTimestamp,
     });
 
     if (orderErr) {
@@ -259,7 +309,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const portfolio = await loadPortfolio(sessionId);
+    const portfolio = await loadPortfolio(userId);
     return NextResponse.json({
       ...portfolio,
       realizedPnl,

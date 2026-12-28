@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, Check, RotateCcw, TrendingDown, TrendingUp, Wallet, Zap } from "lucide-react";
+import { AlertTriangle, TrendingDown, TrendingUp, Wallet, Zap } from "lucide-react";
 import {
   calculateMarginPerShare,
   calculateMaxQuantity,
@@ -34,7 +34,6 @@ interface OrderPanelProps {
     targetPrice: number,
     productType: ProductType
   ) => void;
-  onResetPortfolio: () => Promise<void>;
 }
 
 const QTY_PRESETS = [1, 10, 25, 50];
@@ -58,13 +57,11 @@ export default function OrderPanel({
   error,
   onMarketOrder,
   onPlaceLimitOrder,
-  onResetPortfolio,
 }: OrderPanelProps) {
   const [productType, setProductType] = useState<ProductType>("INTRADAY");
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
   const [qtyInput, setQtyInput] = useState<string>("10");
   const [limitPriceInput, setLimitPriceInput] = useState<string>("");
-  const [confirmReset, setConfirmReset] = useState<boolean>(false);
 
   const isIntraday = productType === "INTRADAY";
   const quantity = Math.max(0, Math.floor(Number(qtyInput) || 0));
@@ -206,14 +203,9 @@ export default function OrderPanel({
     }
   };
 
-  const handleConfirmReset = async () => {
-    await onResetPortfolio();
-    setConfirmReset(false);
-  };
-
   return (
     <aside className="flex h-full flex-col gap-3 overflow-y-auto bg-surface p-3.5">
-      {/* Header & Safe Reset */}
+      {/* Header */}
       <div className="flex items-center justify-between border-b border-border-subtle pb-2.5">
         <div className="flex items-center gap-2">
           <Wallet className="h-4 w-4 text-brand" aria-hidden="true" />
@@ -221,38 +213,6 @@ export default function OrderPanel({
             Order Ticket
           </h2>
         </div>
-
-        {confirmReset ? (
-          <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              onClick={handleConfirmReset}
-              disabled={submitting}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-bear px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-bear-bright"
-            >
-              <Check className="h-3 w-3" aria-hidden="true" />
-              Confirm
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmReset(false)}
-              className="cursor-pointer rounded-md border border-border-default bg-inset px-2 py-1 text-[11px] font-medium text-text-muted hover:text-text-primary"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmReset(true)}
-            disabled={submitting}
-            title="Reset guest wallet to ₹1,00,000"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-default bg-inset px-2 py-1 text-[11px] font-medium text-text-muted transition-colors hover:border-border-strong hover:text-text-primary disabled:opacity-40"
-          >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            Reset
-          </button>
-        )}
       </div>
 
       {/* Wallet & P&L Grid */}
