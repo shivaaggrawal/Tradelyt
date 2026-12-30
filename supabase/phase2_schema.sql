@@ -1,5 +1,5 @@
 -- ============================================================================
--- Traydelyt: Phase 2 Schema — Paper Trading (Long-Only MVP)
+-- Tradelyt: Phase 2 Schema — Paper Trading (Long-Only MVP)
 -- Run this in the Supabase SQL Editor to add paper trading tables.
 -- ============================================================================
 

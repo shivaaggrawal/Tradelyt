@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, ArrowUpRight, Loader2, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Loader2, Trash2, X } from "lucide-react";
 
 export default function DashboardActions() {
   const router = useRouter();
@@ -20,12 +20,12 @@ export default function DashboardActions() {
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Failed to reset portfolio.");
+        throw new Error(data.error || "Failed to delete order history.");
       }
       setConfirmOpen(false);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reset portfolio.");
+      setError(err instanceof Error ? err.message : "Failed to delete order history.");
     } finally {
       setResetting(false);
     }
@@ -42,8 +42,8 @@ export default function DashboardActions() {
           }}
           className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border-default bg-inset px-3.5 text-xs font-medium text-text-secondary transition-colors hover:border-bear/50 hover:text-bear-bright"
         >
-          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          Reset Portfolio
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          Delete Order History
         </button>
 
         <Link
@@ -59,7 +59,7 @@ export default function DashboardActions() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Reset paper trading portfolio"
+          aria-label="Delete order history"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 backdrop-blur-[2px]"
         >
           <button
@@ -76,7 +76,7 @@ export default function DashboardActions() {
                 </span>
                 <div>
                   <h2 className="font-display text-base font-bold text-text-primary">
-                    Reset portfolio?
+                    Delete order history?
                   </h2>
                   <p className="text-xs text-text-muted">This action cannot be undone.</p>
                 </div>
@@ -93,9 +93,8 @@ export default function DashboardActions() {
             </div>
 
             <p className="mt-4 text-xs leading-relaxed text-text-secondary">
-              Your virtual cash balance will be reset to{" "}
-              <span className="font-mono font-semibold text-text-primary">₹1,00,000.00</span>, and
-              all open positions and order history will be permanently deleted.
+              All your paper trading order history will be permanently deleted. Your cash balance
+              and open positions will not be affected.
             </p>
 
             {error && (
@@ -123,7 +122,7 @@ export default function DashboardActions() {
                 className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-bear px-4 text-xs font-semibold text-white transition-colors hover:bg-bear-bright disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {resetting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                {resetting ? "Resetting..." : "Yes, Reset Portfolio"}
+                {resetting ? "Deleting..." : "Yes, Delete Order History"}
               </button>
             </div>
           </div>

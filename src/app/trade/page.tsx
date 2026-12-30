@@ -704,7 +704,7 @@ export default function TradeTerminalPage() {
             href="/"
             className="flex shrink-0 items-center py-1 pr-1 font-display text-[15px] font-bold tracking-[-0.04em] text-text-primary transition-opacity hover:opacity-85"
           >
-            traydelyt<sup className="ml-0.5 text-[8px] font-normal text-text-muted">™</sup>
+            tradelyt<sup className="ml-0.5 text-[8px] font-normal text-text-muted">™</sup>
           </Link>
 
           <span className="hidden h-5 w-px bg-border-subtle sm:block" aria-hidden="true" />

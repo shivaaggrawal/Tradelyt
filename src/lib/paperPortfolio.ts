@@ -131,27 +131,16 @@ export async function loadPortfolio(userId: string): Promise<{
   return { wallet, positions, orders, totalRealizedPnl, totalMarginUsed };
 }
 
-export async function resetPortfolio(userId: string) {
+export async function clearOrderHistory(userId: string) {
   const admin = getSupabaseAdmin();
   await ensureWallet(userId);
 
-  const [{ error: delPosErr }, { error: delOrdErr }] = await Promise.all([
-    admin.from("paper_positions").delete().eq("user_id", userId),
-    admin.from("paper_orders").delete().eq("user_id", userId),
-  ]);
-
-  if (delPosErr) throw new Error(`Failed to clear positions: ${delPosErr.message}`);
-  if (delOrdErr) throw new Error(`Failed to clear orders: ${delOrdErr.message}`);
-
-  const { error: resetWalletErr } = await admin
-    .from("paper_wallets")
-    .update({
-      cash_balance: INITIAL_CASH_BALANCE,
-      updated_at: new Date().toISOString(),
-    })
+  const { error: delOrdErr } = await admin
+    .from("paper_orders")
+    .delete()
     .eq("user_id", userId);
 
-  if (resetWalletErr) throw new Error(`Failed to reset wallet: ${resetWalletErr.message}`);
+  if (delOrdErr) throw new Error(`Failed to clear order history: ${delOrdErr.message}`);
 
   return loadPortfolio(userId);
 }

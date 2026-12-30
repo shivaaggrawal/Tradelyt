@@ -62,7 +62,7 @@ export default function LandingPage() {
             href="/"
             className="font-display text-[17px] font-bold tracking-[-0.04em] text-[#f4f4f6] transition-opacity hover:opacity-85"
           >
-            traydelyt<sup className="ml-0.5 text-[9px] font-normal text-[#8d909c]">™</sup>
+            tradelyt<sup className="ml-0.5 text-[9px] font-normal text-[#8d909c]">™</sup>
           </Link>
 
           <nav aria-label="Primary navigation" className="hidden items-center gap-8 md:flex">
@@ -139,7 +139,7 @@ export default function LandingPage() {
                 className="animate-hero-line mt-8 max-w-lg text-[15px] leading-relaxed text-[#9a9ba5] sm:text-base"
                 style={{ animationDelay: "340ms" }}
               >
-                <strong className="font-semibold text-[#f4f4f6]">Traydelyt</strong> simulates real
+                <strong className="font-semibold text-[#f4f4f6]">Tradelyt</strong> simulates real
                 Indian stock market sessions candle by candle with a{" "}
                 <span className="font-mono text-[#f4f4f6]">₹1,00,000</span> guest wallet. Practice
                 CNC delivery and <span className="font-mono text-[#c4ff4d]">4×</span> intraday
@@ -448,7 +448,7 @@ export default function LandingPage() {
               href="/trade"
               className="group mt-9 inline-flex h-12 items-center gap-2 rounded-full bg-[#f4f4f6] px-7 text-sm font-semibold text-[#0d0d11] transition-all duration-200 hover:scale-[1.02] hover:bg-white"
             >
-              <span>Launch traydelyt terminal</span>
+              <span>Launch tradelyt terminal</span>
               <ArrowRight
                 className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5"
                 aria-hidden="true"
@@ -463,7 +463,7 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-[1400px] flex-col items-start justify-between gap-6 px-5 text-xs text-[#7f818c] sm:flex-row sm:items-center sm:px-8">
           <div className="space-y-1.5">
             <p className="font-display text-sm font-bold tracking-tight text-[#f4f4f6]">
-              traydelyt<sup className="ml-0.5 text-[8px] font-normal text-[#7f818c]">™</sup>
+              tradelyt<sup className="ml-0.5 text-[8px] font-normal text-[#7f818c]">™</sup>
             </p>
             <p>
               Disclaimer: All market data is historical/simulated for educational purposes only and

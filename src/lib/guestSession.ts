@@ -1,6 +1,6 @@
 "use client";
 
-const GUEST_SESSION_KEY = "traydelyt_guest_session_id";
+const GUEST_SESSION_KEY = "tradelyt_guest_session_id";
 
 export function getOrCreateGuestSessionId(): string {
   if (typeof window === "undefined") return "";

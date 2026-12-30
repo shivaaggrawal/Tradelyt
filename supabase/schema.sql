@@ -1,5 +1,5 @@
 -- ============================================================================
--- Traydelyt: Indian Stock Market (NSE) Paper Trading & Replay Platform
+-- Tradelyt: Indian Stock Market (NSE) Paper Trading & Replay Platform
 -- Phase 1 Schema: stocks, candles, indexes, RLS, and date helper RPC
 -- ============================================================================
 

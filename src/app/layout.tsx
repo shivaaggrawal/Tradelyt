@@ -22,7 +22,7 @@ const unbounded = Unbounded({
 });
 
 export const metadata: Metadata = {
-  title: "Traydelyt — NSE Market Replay & Paper Trading",
+  title: "Tradelyt — NSE Market Replay & Paper Trading",
   description:
     "24/7 Indian Stock Market (NSE) historical 1-minute chart replay and paper trading simulator with CNC & 4× intraday leverage.",
 };

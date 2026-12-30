@@ -105,7 +105,7 @@ export default async function DashboardPage() {
               href="/"
               className="font-display text-[15px] font-bold tracking-[-0.04em] text-text-primary transition-opacity hover:opacity-85"
             >
-              traydelyt<sup className="ml-0.5 text-[8px] font-normal text-text-muted">™</sup>
+              tradelyt<sup className="ml-0.5 text-[8px] font-normal text-text-muted">™</sup>
             </Link>
             <span className="h-4 w-px bg-border-subtle" aria-hidden="true" />
             <span className="text-xs font-medium text-text-muted">Portfolio Dashboard</span>

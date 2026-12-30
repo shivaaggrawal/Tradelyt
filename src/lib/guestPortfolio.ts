@@ -10,7 +10,7 @@ import type {
 } from "@/types/market";
 
 export const GUEST_INITIAL_CASH = 100000;
-const GUEST_PORTFOLIO_KEY = "traydelyt_guest_portfolio_v1";
+const GUEST_PORTFOLIO_KEY = "tradelyt_guest_portfolio_v1";
 
 export interface GuestPortfolioState {
   cashBalance: number;

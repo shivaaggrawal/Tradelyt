@@ -78,7 +78,7 @@ function LoginCard() {
           href="/"
           className="font-display text-lg font-bold tracking-[-0.04em] text-text-primary transition-opacity hover:opacity-85"
         >
-          traydelyt<sup className="ml-0.5 text-[9px] font-normal text-text-muted">™</sup>
+          tradelyt<sup className="ml-0.5 text-[9px] font-normal text-text-muted">™</sup>
         </Link>
         <span className="inline-flex items-center gap-1 rounded-full border border-brand/25 bg-brand/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-brand">
           NSE Simulator
