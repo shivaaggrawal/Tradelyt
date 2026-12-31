@@ -103,6 +103,7 @@ export default function TradeTerminalPage() {
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const eodSquaredRef = useRef<Set<string>>(new Set());
+  const triggeredOrderIdsRef = useRef<Set<string>>(new Set());
 
   // Resolve auth state and load either Supabase portfolio or client-only localStorage guest portfolio
   useEffect(() => {
@@ -463,6 +464,7 @@ export default function TradeTerminalPage() {
 
     const triggered = pendingOrders.filter(
       (p) =>
+        !triggeredOrderIdsRef.current.has(p.id) &&
         p.symbol === selectedSymbol &&
         currentCandle.low <= p.targetPrice &&
         p.targetPrice <= currentCandle.high
@@ -471,28 +473,26 @@ export default function TradeTerminalPage() {
     if (triggered.length === 0) return;
 
     const triggeredIds = new Set(triggered.map((t) => t.id));
-    let active = true;
+    for (const id of triggeredIds) {
+      triggeredOrderIdsRef.current.add(id);
+    }
+    // Remove immediately before awaiting executeOrder so fast replay ticks cannot re-trigger
+    setPendingOrders((prev) => prev.filter((p) => !triggeredIds.has(p.id)));
 
+    const executionTime = currentCandle.time;
     async function runTriggered() {
-      if (!currentCandle) return;
       for (const order of triggered) {
         await executeOrder(
           order.side,
           order.quantity,
           order.targetPrice,
-          currentCandle.time,
+          executionTime,
           order.productType
         );
-      }
-      if (active) {
-        setPendingOrders((prev) => prev.filter((p) => !triggeredIds.has(p.id)));
       }
     }
 
     void runTriggered();
-    return () => {
-      active = false;
-    };
   }, [isReplayActive, currentCandle, pendingOrders, selectedSymbol, executeOrder]);
 
   // EOD Auto Square-Off for open INTRADAY (MIS) positions on the final candle of 1D replay
@@ -863,6 +863,7 @@ export default function TradeTerminalPage() {
               range={timelineRange}
               markers={chartMarkers}
               activePositionLine={activePositionLine}
+              isReplay={is1D && !isPreviewing}
             />
           </main>
 

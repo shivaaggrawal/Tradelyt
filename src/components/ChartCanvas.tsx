@@ -28,6 +28,40 @@ interface ChartCanvasProps {
   range?: TimelineRange;
   markers?: TradeMarker[];
   activePositionLine?: { price: number; direction: "LONG" | "SHORT"; label: string } | null;
+  isReplay?: boolean;
+}
+
+const REPLAY_TARGET_BAR_SPACING = 14;
+const REPLAY_MIN_VISIBLE_BARS = 30;
+const REPLAY_MAX_VISIBLE_BARS = 75;
+const REPLAY_RIGHT_OFFSET = 4;
+
+function getReplayVisibleBars(containerWidth: number): number {
+  if (containerWidth <= 0) return REPLAY_MAX_VISIBLE_BARS;
+  const computed = Math.round(containerWidth / REPLAY_TARGET_BAR_SPACING);
+  return Math.max(REPLAY_MIN_VISIBLE_BARS, Math.min(REPLAY_MAX_VISIBLE_BARS, computed));
+}
+
+function applyReplayVisibleRange(
+  chart: IChartApi,
+  candleCount: number,
+  containerWidth: number
+) {
+  const visibleBars = getReplayVisibleBars(containerWidth);
+  const lastIndex = Math.max(0, candleCount - 1);
+
+  if (lastIndex < visibleBars - REPLAY_RIGHT_OFFSET) {
+    chart.timeScale().setVisibleLogicalRange({
+      from: -0.5,
+      to: visibleBars - 0.5,
+    });
+  } else {
+    const to = lastIndex + REPLAY_RIGHT_OFFSET;
+    chart.timeScale().setVisibleLogicalRange({
+      from: to - visibleBars,
+      to,
+    });
+  }
 }
 
 const IST_TZ = "Asia/Kolkata";
@@ -120,6 +154,7 @@ export default function ChartCanvas({
   range = "1D",
   markers = [],
   activePositionLine = null,
+  isReplay = false,
 }: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -269,6 +304,23 @@ export default function ChartCanvas({
             ? "rgba(38, 166, 154, 0.35)"
             : "rgba(239, 83, 80, 0.35)",
       });
+
+      if (isReplay) {
+        const latestIndex = candles.length - 1;
+        const visibleRange = chart.timeScale().getVisibleLogicalRange();
+        if (
+          visibleRange &&
+          latestIndex >= visibleRange.to - REPLAY_RIGHT_OFFSET &&
+          latestIndex <= visibleRange.to + 2
+        ) {
+          const span = visibleRange.to - visibleRange.from;
+          const to = latestIndex + REPLAY_RIGHT_OFFSET;
+          chart.timeScale().setVisibleLogicalRange({
+            from: to - span,
+            to,
+          });
+        }
+      }
     } else {
       const cData: CandlestickData<Time>[] = new Array(candles.length);
       const vData: HistogramData<Time>[] = new Array(candles.length);
@@ -294,12 +346,20 @@ export default function ChartCanvas({
 
       candleSeries.setData(cData);
       volumeSeries.setData(vData);
-      chart.timeScale().fitContent();
+      if (isReplay) {
+        applyReplayVisibleRange(
+          chart,
+          candles.length,
+          containerRef.current?.clientWidth ?? 0
+        );
+      } else {
+        chart.timeScale().fitContent();
+      }
     }
 
     prevLengthRef.current = candles.length;
     prevFirstTimeRef.current = firstTime;
-  }, [candles]);
+  }, [candles, isReplay]);
 
   // Sync average entry price line for active position
   useEffect(() => {
